@@ -38,6 +38,8 @@ $IconPath   = if (Test-Path (Join-Path $ScriptDir 'Photos\WallShift.ico')) { Joi
 $script:DefaultLogMaxBytes = 1048576
 $SettingsUiPath = Join-Path $ScriptDir 'SettingsUI.ps1'
 if (Test-Path -LiteralPath $SettingsUiPath) { . $SettingsUiPath }
+$AnimatedWallpaperPath = Join-Path $ScriptDir 'AnimatedWallpaper.ps1'
+if (Test-Path -LiteralPath $AnimatedWallpaperPath) { . $AnimatedWallpaperPath }
 
 function Get-DefaultWindowsFallbackWallpaper {
     $preferred = 'C:\Windows\Web\Wallpaper\Windows\img19.jpg'
@@ -112,6 +114,7 @@ function Get-DefaultWallpaperSettings {
         AutoFallbackOnUntrustedNetwork = $true
         ForceFallbackWallpaper = $false
         PauseAutoSwitching     = $false
+        PauseAnimatedOnFullscreen = $true
         FallbackWallpaper      = (Get-DefaultWindowsFallbackWallpaper)
         MainWallpaper          = 'Photos\main.png'
         SecondaryWallpaper     = 'Photos\secondary.png'
@@ -451,6 +454,12 @@ function Update-WallShiftWallpapers {
         if ([string]::IsNullOrWhiteSpace($fallbackPath) -or -not (Test-Path -LiteralPath $fallbackPath)) {
             $fallbackPath = Get-DefaultWindowsFallbackWallpaper
         }
+        $hasAnimHelper = [bool](Get-Command Test-IsAnimatedWallpaper -ErrorAction SilentlyContinue)
+        $fallbackStaticPath = if ($hasAnimHelper -and (Test-IsAnimatedWallpaper $fallbackPath)) {
+            Get-DefaultWindowsFallbackWallpaper
+        } else {
+            $fallbackPath
+        }
         if ([string]::IsNullOrWhiteSpace($mainPath) -or -not (Test-Path -LiteralPath $mainPath)) { $mainPath = $fallbackPath }
         if ([string]::IsNullOrWhiteSpace($secondaryPath) -or -not (Test-Path -LiteralPath $secondaryPath)) { $secondaryPath = $fallbackPath }
         foreach ($r in $tvRules) { if (-not $r.Wallpaper -or -not (Test-Path -LiteralPath $r.Wallpaper)) { $r.Wallpaper = $fallbackPath } }
@@ -628,10 +637,22 @@ function Update-WallShiftWallpapers {
         $changeNotes = New-Object System.Collections.Generic.List[string]
 
         if ($useFallback) {
-            $Desktop.SetAllWallpapers($fallbackPath)
-            $changeNotes.Add("ALL -> $(Split-Path -Leaf $fallbackPath) ($fallbackReason)")
+            if (Get-Command Stop-AllWallShiftAnimatedHosts -ErrorAction SilentlyContinue) {
+                Stop-AllWallShiftAnimatedHosts
+            }
+            $Desktop.SetAllWallpapers($fallbackStaticPath)
+            $changeNotes.Add("ALL -> $(Split-Path -Leaf $fallbackStaticPath) ($fallbackReason)")
         }
         else {
+            # Stop animated hosts for any monitors that are no longer assigned
+            if (Get-Command Stop-WallShiftAnimatedHost -ErrorAction SilentlyContinue -and $null -ne $script:AnimatedHosts) {
+                foreach ($existingId in @($script:AnimatedHosts.Keys)) {
+                    if (-not $assignments.ContainsKey($existingId)) {
+                        Stop-WallShiftAnimatedHost -MonitorId $existingId
+                    }
+                }
+            }
+
             $wasFallback = ($null -eq $PreviousState -or [bool]$PreviousState.UseFallback)
             foreach ($monitor in $monitors) {
                 $id = $monitor.DevicePath
@@ -639,6 +660,7 @@ function Update-WallShiftWallpapers {
 
                 $target = $assignments[$id]
                 $shortId = Get-MonitorShortId $id
+                $isAnim = $hasAnimHelper -and (Test-IsAnimatedWallpaper $target)
                 $alreadySet = (
                     -not $ForceApply -and
                     -not $wasFallback -and
@@ -652,9 +674,41 @@ function Update-WallShiftWallpapers {
                 }
 
                 try {
-                    $Desktop.SetWallpaper($id, $target)
-                    $appliedAssignments[$id] = $target
-                    $changeNotes.Add("$shortId -> $(Split-Path -Leaf $target)")
+                    if ($isAnim) {
+                        if ($ApplyOnce) {
+                            $Desktop.SetWallpaper($id, $fallbackStaticPath)
+                            $appliedAssignments[$id] = $target
+                            $changeNotes.Add("$shortId -> $(Split-Path -Leaf $target) (animated; requires watcher)")
+                        }
+                        elseif ($monitor.HasBounds) {
+                            $b = $monitor.Bounds
+                            $mw = $b.Right - $b.Left
+                            $mh = $b.Bottom - $b.Top
+                            if (-not ($null -ne $script:AnimatedHosts -and $script:AnimatedHosts.ContainsKey($id))) {
+                                try { $Desktop.SetWallpaper($id, $fallbackStaticPath) } catch {}
+                            }
+                            $ok = Set-WallShiftAnimatedWallpaper -MonitorId $id -FilePath $target -Left $b.Left -Top $b.Top -Width $mw -Height $mh
+                            if ($ok) {
+                                $appliedAssignments[$id] = $target
+                                $changeNotes.Add("$shortId -> $(Split-Path -Leaf $target) (animated)")
+                            } else {
+                                $allSucceeded = $false
+                                Write-WallShiftLog -Message "ERROR starting animated wallpaper for $shortId : $target" -MaxBytes $maxBytes -PassThruConsole:$PassThruConsole
+                            }
+                        }
+                        else {
+                            $hadUnboundedMonitor = $true
+                            $skipped.Add($shortId)
+                        }
+                    }
+                    else {
+                        if (Get-Command Stop-WallShiftAnimatedHost -ErrorAction SilentlyContinue) {
+                            Stop-WallShiftAnimatedHost -MonitorId $id
+                        }
+                        $Desktop.SetWallpaper($id, $target)
+                        $appliedAssignments[$id] = $target
+                        $changeNotes.Add("$shortId -> $(Split-Path -Leaf $target)")
+                    }
                 }
                 catch {
                     $allSucceeded = $false
@@ -872,6 +926,7 @@ public class WallShiftWatcherForm : Form
 
     private System.Windows.Forms.Timer debounceTimer;
     private System.Windows.Forms.Timer settleTimer;
+    private System.Windows.Forms.Timer animatedTimer;
     private int settleAttempts;
     private FileSystemWatcher configWatcher;
     private NotifyIcon trayIcon;
@@ -904,6 +959,7 @@ public class WallShiftWatcherForm : Form
     public Action OpenSettingsCallback;
     public Func<string> GetMainWallpaperCallback;
     public Action<string> SetMainWallpaperCallback;
+    public Action AnimatedTickCallback;
 
     public WallShiftWatcherForm(
         string watchDir,
@@ -946,6 +1002,11 @@ public class WallShiftWatcherForm : Form
         settleTimer = new System.Windows.Forms.Timer();
         settleTimer.Interval = 600;
         settleTimer.Tick += OnSettleTick;
+
+        animatedTimer = new System.Windows.Forms.Timer();
+        animatedTimer.Interval = 1500;
+        animatedTimer.Tick += OnAnimatedTick;
+        animatedTimer.Start();
 
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
@@ -1186,8 +1247,8 @@ public class WallShiftWatcherForm : Form
         string[][] options = (GetPresetsCallback != null ? GetPresetsCallback() : new string[0][]);
         if (options == null || options.Length == 0)
         {
-            // Fallback: automatically list image files dropped into Photos\ until user defines custom presets in Settings.
-            string[] exts = new[] { ".png", ".jpg", ".jpeg", ".bmp", ".webp" };
+            // Fallback: automatically list image/video files dropped into Photos\ until user defines custom presets in Settings.
+            string[] exts = new[] { ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".mp4", ".mov", ".wmv", ".m4v" };
             var autoList = new System.Collections.Generic.List<string[]>();
             if (Directory.Exists(photosDir))
             {
@@ -1340,6 +1401,12 @@ public class WallShiftWatcherForm : Form
         ExecuteRefresh("Display settle check", false, false, false);
     }
 
+    private void OnAnimatedTick(object sender, EventArgs e)
+    {
+        if (closing || AnimatedTickCallback == null) return;
+        try { AnimatedTickCallback(); } catch { }
+    }
+
     private void OnDisplaySettingsChanged(object sender, EventArgs e)
     {
         settleAttempts = 0;
@@ -1403,6 +1470,7 @@ public class WallShiftWatcherForm : Form
         closing = true;
         try { if (debounceTimer != null) { debounceTimer.Stop(); debounceTimer.Dispose(); debounceTimer = null; } } catch { }
         try { if (settleTimer != null) { settleTimer.Stop(); settleTimer.Dispose(); settleTimer = null; } } catch { }
+        try { if (animatedTimer != null) { animatedTimer.Stop(); animatedTimer.Dispose(); animatedTimer = null; } } catch { }
         try { if (configWatcher != null) { configWatcher.EnableRaisingEvents = false; configWatcher.Dispose(); configWatcher = null; } } catch { }
         try
         {
@@ -1555,9 +1623,19 @@ try {
         $watcher.QueueUpdate("Main wallpaper changed from tray", $false, $true, $false)
     }
 
+    $watcher.AnimatedTickCallback = [Action]{
+        if (Get-Command Update-WallShiftAnimatedPlayback -ErrorAction SilentlyContinue) {
+            $pauseFs = if ($null -ne $script:Config.PSObject.Properties['PauseAnimatedOnFullscreen']) { [bool]$script:Config.PauseAnimatedOnFullscreen } else { $true }
+            Update-WallShiftAnimatedPlayback -PauseOnFullscreen $pauseFs
+        }
+    }
+
     $watcher.Run()
 }
 finally {
+    if (Get-Command Stop-AllWallShiftAnimatedHosts -ErrorAction SilentlyContinue) {
+        try { Stop-AllWallShiftAnimatedHosts } catch {}
+    }
     if ($null -ne $script:DesktopInterop) {
         $script:DesktopInterop.Dispose()
         $script:DesktopInterop = $null

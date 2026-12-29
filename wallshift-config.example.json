@@ -3,6 +3,7 @@
         "AutoFallbackOnUntrustedNetwork": true,
         "ForceFallbackWallpaper": false,
         "PauseAutoSwitching": false,
+        "PauseAnimatedOnFullscreen": true,
         "FallbackWallpaper": "C:\\Windows\\Web\\Wallpaper\\Windows\\img19.jpg",
         "MainWallpaper": "",
         "SecondaryWallpaper": "",

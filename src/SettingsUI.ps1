@@ -149,8 +149,8 @@ function Show-WallShiftSettingsDialog {
 
     function New-ImageBrowsePath([string]$initialPath) {
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
-        $dlg.Title = 'Select Wallpaper Image'
-        $dlg.Filter = 'Image files (*.png;*.jpg;*.jpeg;*.bmp;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.webp|All files (*.*)|*.*'
+        $dlg.Title = 'Select Wallpaper Image or Video'
+        $dlg.Filter = 'Wallpapers & Videos (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif;*.mp4;*.mov;*.wmv;*.m4v)|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif;*.mp4;*.mov;*.wmv;*.m4v|Images (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.gif|Videos (*.mp4;*.mov;*.wmv;*.m4v)|*.mp4;*.mov;*.wmv;*.m4v|All files (*.*)|*.*'
         $photosDir = Join-Path $RootDir 'Photos'
         if (-not [string]::IsNullOrWhiteSpace($initialPath) -and (Test-Path -LiteralPath $initialPath)) {
             $dlg.InitialDirectory = Split-Path -Parent $initialPath
@@ -550,14 +550,30 @@ function Show-WallShiftSettingsDialog {
     $picFb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $pnlFallback.Controls.Add($picFb)
 
+    $lblVideoPreview = New-Label 'Animated video' 18 114 224 126 $true $true
+    $lblVideoPreview.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $lblVideoPreview.BackColor = [System.Drawing.Color]::FromArgb(14, 16, 22)
+    $lblVideoPreview.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $lblVideoPreview.Visible = $false
+    $pnlFallback.Controls.Add($lblVideoPreview)
+
     $updatePreview = {
         try {
             if ($null -ne $picFb.Image) { $old = $picFb.Image; $picFb.Image = $null; $old.Dispose() }
             $fp = $cmbFb.Text.Trim()
-            if ($fp -and (Test-Path -LiteralPath $fp)) {
-                $bytes = [System.IO.File]::ReadAllBytes($fp)
-                $ms = New-Object System.IO.MemoryStream(,$bytes)
-                $picFb.Image = [System.Drawing.Image]::FromStream($ms)
+            $ext = if ($fp) { [System.IO.Path]::GetExtension($fp).ToLowerInvariant() } else { '' }
+            if ($ext -in @('.mp4', '.mov', '.wmv', '.m4v')) {
+                $picFb.Visible = $false
+                $lblVideoPreview.Text = "Video preview plays on desktop`r`n($(Split-Path -Leaf $fp))"
+                $lblVideoPreview.Visible = $true
+            } else {
+                $lblVideoPreview.Visible = $false
+                $picFb.Visible = $true
+                if ($fp -and (Test-Path -LiteralPath $fp)) {
+                    $bytes = [System.IO.File]::ReadAllBytes($fp)
+                    $ms = New-Object System.IO.MemoryStream(,$bytes)
+                    $picFb.Image = [System.Drawing.Image]::FromStream($ms)
+                }
             }
         } catch {}
     }
@@ -568,7 +584,7 @@ function Show-WallShiftSettingsDialog {
     $chkForceFb = New-Object System.Windows.Forms.CheckBox
     $chkForceFb.Text = 'Force fallback wallpaper right now'
     $chkForceFb.Location = New-Object System.Drawing.Point(262, 116)
-    $chkForceFb.Size = New-Object System.Drawing.Size(320, 24)
+    $chkForceFb.Size = New-Object System.Drawing.Size(340, 24)
     $chkForceFb.Checked = [bool]$CurrentConfig.ForceFallbackWallpaper
     $chkForceFb.ForeColor = $fgText
     $pnlFallback.Controls.Add($chkForceFb)
@@ -576,29 +592,37 @@ function Show-WallShiftSettingsDialog {
     $chkPause = New-Object System.Windows.Forms.CheckBox
     $chkPause.Text = 'Pause auto-switching'
     $chkPause.Location = New-Object System.Drawing.Point(262, 146)
-    $chkPause.Size = New-Object System.Drawing.Size(320, 24)
+    $chkPause.Size = New-Object System.Drawing.Size(340, 24)
     $chkPause.Checked = [bool]$CurrentConfig.PauseAutoSwitching
     $chkPause.ForeColor = $fgText
     $pnlFallback.Controls.Add($chkPause)
 
+    $chkPauseFs = New-Object System.Windows.Forms.CheckBox
+    $chkPauseFs.Text = 'Pause video wallpapers on fullscreen apps/games'
+    $chkPauseFs.Location = New-Object System.Drawing.Point(262, 176)
+    $chkPauseFs.Size = New-Object System.Drawing.Size(344, 24)
+    $chkPauseFs.Checked = if ($null -ne $CurrentConfig.PSObject.Properties['PauseAnimatedOnFullscreen']) { [bool]$CurrentConfig.PauseAnimatedOnFullscreen } else { $true }
+    $chkPauseFs.ForeColor = $fgText
+    $pnlFallback.Controls.Add($chkPauseFs)
+
     $chkTray = New-Object System.Windows.Forms.CheckBox
     $chkTray.Text = 'Show system tray icon (takes effect on restart)'
-    $chkTray.Location = New-Object System.Drawing.Point(262, 176)
+    $chkTray.Location = New-Object System.Drawing.Point(262, 206)
     $chkTray.Size = New-Object System.Drawing.Size(340, 24)
     $chkTray.Checked = [bool]$CurrentConfig.ShowTrayIcon
     $chkTray.ForeColor = $fgText
     $pnlFallback.Controls.Add($chkTray)
 
-    $pnlFallback.Controls.Add((New-Label 'Event debounce (ms):' 262 214 150 20 $false $false))
+    $pnlFallback.Controls.Add((New-Label 'Event debounce (ms):' 262 243 150 20 $false $false))
     $numDebounce = New-Object System.Windows.Forms.NumericUpDown
-    $numDebounce.Location = New-Object System.Drawing.Point(414, 211)
+    $numDebounce.Location = New-Object System.Drawing.Point(414, 240)
     $numDebounce.Size = New-Object System.Drawing.Size(80, 26)
     $numDebounce.Minimum = 0; $numDebounce.Maximum = 5000
     $numDebounce.Value = [Math]::Min(5000, [Math]::Max(0, [int]$CurrentConfig.DebounceMs))
     $numDebounce.BackColor = $bgInput; $numDebounce.ForeColor = $fgText
     $pnlFallback.Controls.Add($numDebounce)
 
-    $pnlFallback.Controls.Add((New-Label 'Built-in Windows wallpapers load automatically from C:\Windows\Web\Wallpaper.' 18 256 580 20 $true))
+    $pnlFallback.Controls.Add((New-Label 'Supports images (.png/.jpg/.bmp/.webp/.gif) & muted looping videos (.mp4/.mov/.wmv/.m4v).' 18 286 584 20 $true))
 
     # Bottom action bar
     $btnOpenFolder = New-DarkButton 'Open Folder' 20 478 116 34
@@ -646,6 +670,7 @@ function Show-WallShiftSettingsDialog {
             AutoFallbackOnUntrustedNetwork = [bool]$chkAutoFb.Checked
             ForceFallbackWallpaper         = [bool]$chkForceFb.Checked
             PauseAutoSwitching             = [bool]$chkPause.Checked
+            PauseAnimatedOnFullscreen      = [bool]$chkPauseFs.Checked
             FallbackWallpaper              = $cmbFb.Text.Trim()
             MainWallpaper                  = $txtMain.Text.Trim()
             SecondaryWallpaper             = $txtSec.Text.Trim()

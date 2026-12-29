@@ -1,7 +1,7 @@
 #define AppIdValue "{{8F3B6E2A-4D91-4C5E-A712-90B8C3D4E5F6}"
 #define AppName "WallShift"
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 
 [Setup]
@@ -30,6 +30,7 @@ Name: "watcher"; Description: "Start WallShift automatically at sign-in"; GroupD
 [Files]
 Source: "..\src\MonitorWatcher.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\SettingsUI.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\src\AnimatedWallpaper.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\Start-MonitorWatcher.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\wallshift-config.example.json"; DestDir: "{app}"; DestName: "wallshift-config.json"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "..\assets\WallShift.ico"; DestDir: "{app}\Photos"; Flags: ignoreversion
