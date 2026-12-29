@@ -890,6 +890,20 @@ public class WallShiftWatcherForm : Form
     [DllImport("user32.dll")]
     private static extern bool IsWindowVisible(IntPtr hWnd);
 
+    [DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr minSize, IntPtr maxSize);
+
+    public static void TrimWorkingSet()
+    {
+        try
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, new IntPtr(-1), new IntPtr(-1));
+        }
+        catch { }
+    }
+
     private static IntPtr FindDesktopShellView()
     {
         IntPtr progman = FindWindow("Progman", null);
@@ -1561,6 +1575,9 @@ try {
         $script:LastAppliedState = $res.State
         $watcher.UpdateTrayState([bool]$res.UseFallback, [bool]$script:Config.ForceFallbackWallpaper, [string]$res.Summary)
         $watcher.ScheduleSettleRecheck([bool]$res.HadUnboundedMonitor)
+        if ($reason -eq 'Startup' -or $res.Applied) {
+            try { ($watcher.GetType()).GetMethod('TrimWorkingSet').Invoke($null, $null) } catch {}
+        }
     }
 
     $watcher.ToggleFallbackCallback = [Action[bool]]{

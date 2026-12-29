@@ -1,14 +1,93 @@
 # ============================================================
 # AnimatedWallpaper.ps1
-# Lightweight per-monitor animated wallpaper host (.mp4/.mov/.wmv/.m4v/.gif)
-# Uses built-in Windows WPF MediaElement & WinForms PictureBox (zero external deps).
+# Ultra-lightweight per-monitor animated wallpaper host (.mp4/.mov/.wmv/.m4v/.gif)
+# Prefers native C++ D3D11 + MediaFoundation WallShiftVideo.exe (~10 MB RAM, zero WPF/.NET!).
+# Falls back to built-in WinForms PictureBox (.gif) or WPF MediaElement (only if native exe is missing).
 # Supports both Windows 10/11 23H2 sibling WorkerW and Windows 11 24H2/25H2 child WorkerW.
 # ============================================================
 
+function Get-NativeVideoHostPath {
+    $candidates = @(
+        (Join-Path $ScriptDir 'WallShiftVideo.exe'),
+        (Join-Path $ScriptDir 'bin\WallShiftVideo.exe')
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c) { return $c }
+    }
+    return $null
+}
+
+$script:NativeVideoProc = $null
+$script:NativeVideoStdin = $null
+$script:NativeVideoPauseFs = $null
+
+function Start-NativeVideoDaemon {
+    if ($null -ne $script:NativeVideoProc -and -not $script:NativeVideoProc.HasExited) { return $true }
+    $exe = Get-NativeVideoHostPath
+    if (-not $exe) { return $false }
+
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.CreateNoWindow = $true
+        $psi.StandardInputEncoding = New-Object System.Text.UTF8Encoding($false)
+    } catch {
+        # PowerShell 5.1 ProcessStartInfo lacks StandardInputEncoding on older builds; use raw UTF-8 stream
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardInput = $true
+        $psi.CreateNoWindow = $true
+    }
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    if ($null -eq $proc) { return $false }
+    $script:NativeVideoProc = $proc
+    $script:NativeVideoStdin = New-Object System.IO.StreamWriter($proc.StandardInput.BaseStream, (New-Object System.Text.UTF8Encoding($false)))
+    $script:NativeVideoStdin.AutoFlush = $true
+    $script:NativeVideoPauseFs = $null
+    return $true
+}
+
+function Send-NativeVideoCommand {
+    param([Parameter(Mandatory = $true)][string]$CommandLine)
+    if ($null -eq $script:NativeVideoProc -or $script:NativeVideoProc.HasExited) { return $false }
+    if ($null -eq $script:NativeVideoStdin) { return $false }
+    try {
+        $script:NativeVideoStdin.WriteLine($CommandLine)
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Stop-NativeVideoDaemon {
+    if ($null -ne $script:NativeVideoProc) {
+        try {
+            if (-not $script:NativeVideoProc.HasExited) {
+                [void](Send-NativeVideoCommand -CommandLine 'EXIT')
+                if (-not $script:NativeVideoProc.WaitForExit(1500)) {
+                    $script:NativeVideoProc.Kill()
+                }
+            }
+        } catch {}
+        try { if ($null -ne $script:NativeVideoStdin) { $script:NativeVideoStdin.Dispose() } } catch {}
+        try { $script:NativeVideoProc.Dispose() } catch {}
+        $script:NativeVideoStdin = $null
+        $script:NativeVideoProc = $null
+        $script:NativeVideoPauseFs = $null
+    }
+}
+
 function Initialize-AnimatedWallpaperInterop {
-    Add-Type -AssemblyName PresentationFramework
-    Add-Type -AssemblyName PresentationCore
-    Add-Type -AssemblyName WindowsBase
+    param([switch]$IncludeWpf)
+    if ($IncludeWpf) {
+        Add-Type -AssemblyName PresentationFramework
+        Add-Type -AssemblyName PresentationCore
+        Add-Type -AssemblyName WindowsBase
+    }
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
 
@@ -191,7 +270,12 @@ function Stop-WallShiftAnimatedHost {
     $entry = $script:AnimatedHosts[$MonitorId]
     $script:AnimatedHosts.Remove($MonitorId)
     try {
-        if ($entry.Type -eq 'video') {
+        if ($entry.Type -eq 'native-video') {
+            [void](Send-NativeVideoCommand -CommandLine "STOP|$MonitorId")
+            $hasNativeLeft = @($script:AnimatedHosts.Values | Where-Object { $_.Type -eq 'native-video' }).Count -gt 0
+            if (-not $hasNativeLeft) { Stop-NativeVideoDaemon }
+        }
+        elseif ($entry.Type -eq 'video') {
             if ($null -ne $entry.Media) {
                 $entry.Media.Stop()
                 $entry.Media.Close()
@@ -215,6 +299,7 @@ function Stop-AllWallShiftAnimatedHosts {
     foreach ($k in $keys) {
         Stop-WallShiftAnimatedHost -MonitorId $k
     }
+    Stop-NativeVideoDaemon
 }
 
 function Set-WallShiftAnimatedWallpaper {
@@ -228,19 +313,21 @@ function Set-WallShiftAnimatedWallpaper {
     )
 
     if (-not (Test-Path -LiteralPath $FilePath)) { return $false }
-    Initialize-AnimatedWallpaperInterop
 
     # Reuse existing host if file & bounds are identical
     if ($script:AnimatedHosts.ContainsKey($MonitorId)) {
         $ex = $script:AnimatedHosts[$MonitorId]
         if ($ex.Path -eq $FilePath -and $ex.Left -eq $Left -and $ex.Top -eq $Top -and $ex.Width -eq $Width -and $ex.Height -eq $Height) {
-            return $true
+            if ($ex.Type -ne 'native-video' -or ($null -ne $script:NativeVideoProc -and -not $script:NativeVideoProc.HasExited)) {
+                return $true
+            }
         }
         Stop-WallShiftAnimatedHost -MonitorId $MonitorId
     }
 
     $ext = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
     if ($ext -eq '.gif') {
+        Initialize-AnimatedWallpaperInterop
         $form = New-Object System.Windows.Forms.Form
         $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
         $form.ShowInTaskbar = $false
@@ -274,7 +361,27 @@ function Set-WallShiftAnimatedWallpaper {
         return $true
     }
     else {
-        # WPF MediaElement uses Windows Media Foundation hardware video decode (zero external bloat!)
+        # Prefer ultra-lightweight native C++ D3D11 + MediaFoundation host (~10 MB RAM, zero WPF!)
+        if (Start-NativeVideoDaemon) {
+            $cmd = "SET|$MonitorId|$Left|$Top|$Width|$Height|$FilePath"
+            if (Send-NativeVideoCommand -CommandLine $cmd) {
+                $script:AnimatedHosts[$MonitorId] = @{
+                    Type   = 'native-video'
+                    Path   = $FilePath
+                    Left   = $Left
+                    Top    = $Top
+                    Width  = $Width
+                    Height = $Height
+                    Right  = ($Left + $Width)
+                    Bottom = ($Top + $Height)
+                    Paused = $false
+                }
+                return $true
+            }
+        }
+
+        # Fallback: WPF MediaElement (only loaded if WallShiftVideo.exe is unavailable)
+        Initialize-AnimatedWallpaperInterop -IncludeWpf
         $win = New-Object System.Windows.Window
         $win.WindowStyle = [System.Windows.WindowStyle]::None
         $win.ResizeMode = [System.Windows.ResizeMode]::NoResize
@@ -324,7 +431,12 @@ function Set-WallShiftAnimatedWallpaper {
 function Update-WallShiftAnimatedPlayback {
     param([bool]$PauseOnFullscreen = $true)
     if ($script:AnimatedHosts.Count -eq 0) { return }
+    $hasNative = $false
     foreach ($entry in @($script:AnimatedHosts.Values)) {
+        if ($entry.Type -eq 'native-video') {
+            $hasNative = $true
+            continue
+        }
         if ($entry.Type -ne 'video' -or $null -eq $entry.Media) { continue }
         $shouldPause = $PauseOnFullscreen -and [WallShiftAnimatedInterop]::IsForegroundFullscreenOnRect(
             [int]$entry.Left, [int]$entry.Top, [int]$entry.Right, [int]$entry.Bottom
@@ -339,5 +451,11 @@ function Update-WallShiftAnimatedPlayback {
                 $entry.Paused = $false
             }
         } catch {}
+    }
+    if ($hasNative -and $script:NativeVideoPauseFs -ne $PauseOnFullscreen) {
+        $flag = if ($PauseOnFullscreen) { '1' } else { '0' }
+        if (Send-NativeVideoCommand -CommandLine "PAUSEFS|$flag") {
+            $script:NativeVideoPauseFs = $PauseOnFullscreen
+        }
     }
 }

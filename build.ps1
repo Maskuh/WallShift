@@ -8,7 +8,31 @@ param(
 $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 $Dist = Join-Path $Root 'dist'
+$Bin = Join-Path $Root 'bin'
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
+New-Item -ItemType Directory -Force -Path $Bin | Out-Null
+
+# Compile ultra-lightweight native C++ D3D11 + Media Foundation video host (WallShiftVideo.exe)
+$nativeSrc = Join-Path $Root 'src\native\WallShiftVideo.cpp'
+$nativeExe = Join-Path $Bin 'WallShiftVideo.exe'
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vcvars = $null
+if (Test-Path $vswhere) {
+    $vsPath = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if ($vsPath) {
+        $cand = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+        if (Test-Path $cand) { $vcvars = $cand }
+    }
+}
+if ($vcvars -and (Test-Path $nativeSrc)) {
+    Write-Host 'Compiling native WallShiftVideo.exe (D3D11 + Media Foundation)...'
+    $obj = Join-Path $Bin 'WallShiftVideo.obj'
+    cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeSrc`" /Fo:`"$obj`" /Fe:`"$nativeExe`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
+    if ($LASTEXITCODE -ne 0) { throw "Native C++ compile failed with exit code $LASTEXITCODE" }
+    Remove-Item -LiteralPath $obj -Force -ErrorAction SilentlyContinue
+} elseif (-not (Test-Path $nativeExe)) {
+    throw "MSVC Build Tools not found and $nativeExe does not exist."
+}
 
 $iscc = @(
     "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",

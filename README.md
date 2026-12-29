@@ -10,7 +10,7 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE?style=flat-square&logo=powershell)
-![Version](https://img.shields.io/badge/version-1.1.2-6366F1?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.2.0-6366F1?style=flat-square)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-F97316?style=flat-square)
 
 </div>
@@ -48,7 +48,7 @@ Windows makes basic multi-monitor wallpapers surprisingly frustrating:
 ## Features
 
 - **Per-Monitor Wallpaper Rules** — Assign distinct wallpapers to your primary display, secondary monitors, specific monitors by hardware `ShortId` (TVs, ultrawides), or exact screen resolutions (portrait/landscape panels).
-- **Animated Wallpapers (Zero Bloat)** — Play muted, seamlessly looping videos (`.mp4`, `.mov`, `.wmv`, `.m4v`) via Windows Media Foundation (`WPF MediaElement`) or animated `.gif` files directly behind your desktop icons on **both** Windows 10/11 23H2 and Windows 11 24H2/25H2 — with **automatic pause when a fullscreen app or game is open** and a dedicated dark WallShift static backdrop (`animated-placeholder.png`) behind live displays instead of a Windows default wallpaper.
+- **Ultra-Light Native Animated Wallpapers (~10 MB RAM)** — Play muted, seamlessly looping videos (`.mp4`, `.mov`, `.wmv`, `.m4v`) using a tiny **209 KB native C++ D3D11 + Windows Media Foundation host (`WallShiftVideo.exe`)** with **zero WPF / zero .NET / zero VLC / zero Chromium** — benchmarked at **~10 MB Task Manager Private Working Set & ~1.2% CPU** at `1600×900 @ 30fps`, with automatic fullscreen pause and a sleek dark WallShift backdrop (`animated-placeholder.png`). Also supports animated `.gif` files.
 - **Built-In Dark Settings UI** — Three clean tabs (**Displays**, **Presets & Resolutions**, **Fallback & General**) with image/video pickers, live detected monitor IDs, and instant **Save & Apply**.
 - **Event-Driven Architecture** — Listens to `WM_DISPLAYCHANGE`, monitor hot-plug (`GUID_DEVINTERFACE_MONITOR` / `GUID_DISPLAY_DEVICE_ARRIVAL`), sleep resume (`PBT_APMRESUMEAUTO`), Explorer restarts (`TaskbarCreated`), and live config edits — no polling loops.
 - **Smart Tray Presets** — Define your own named quick-switch presets in Settings, or simply drop images into `Photos\` and WallShift lists them automatically.
@@ -89,7 +89,7 @@ flowchart LR
 
 ### Option 1 — Installer *(recommended)*
 
-1. Download **`WallShift-Setup-1.1.2.exe`** (and optionally verify it against **`SHA256SUMS.txt`**) from the [Releases](https://github.com/Maskuh/WallShift/releases) page.
+1. Download **`WallShift-Setup-1.2.0.exe`** (and optionally verify it against **`SHA256SUMS.txt`**) from the [Releases](https://github.com/Maskuh/WallShift/releases) page.
 2. Run the installer. It installs per-user under `%LOCALAPPDATA%\Programs\WallShift`, registers a Task Scheduler startup entry (optional checkbox), and launches WallShift immediately.
 3. **Double-click** the WallShift icon in your system tray (or right-click → **Settings...**), pick your wallpapers, and click **Save & Apply**.
 
@@ -172,7 +172,9 @@ WallShift/
 ├── setup/
 │   └── WallShift.iss                # Inno Setup 6 installer & uninstaller script
 ├── src/
-│   ├── AnimatedWallpaper.ps1        # Lightweight WorkerW animated host (.mp4/.mov/.wmv/.m4v/.gif)
+│   ├── native/
+│   │   └── WallShiftVideo.cpp       # ~209 KB native C++ D3D11 + Media Foundation video host (~10 MB RAM)
+│   ├── AnimatedWallpaper.ps1        # Spawns WallShiftVideo.exe daemon (+ .gif & WPF fallback)
 │   ├── MonitorWatcher.ps1           # Core event watcher, rule engine & tray icon
 │   ├── SettingsUI.ps1               # Dark 3-tab WinForms Settings window
 │   └── Start-MonitorWatcher.vbs     # Hidden Task Scheduler startup wrapper
@@ -189,11 +191,11 @@ WallShift/
 Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) on Windows:
 
 ```powershell
-.\build.ps1 -Version 1.1.2
+.\build.ps1 -Version 1.2.0
 ```
 
 Produces:
-- `dist\WallShift-Setup-1.1.2.exe`
+- `dist\WallShift-Setup-1.2.0.exe`
 - `dist\SHA256SUMS.txt`
 
 *(The `dist/`, `Photos/`, and `wallshift-config.json` paths are gitignored so personal artwork and compiled artifacts never pollute git history.)*
