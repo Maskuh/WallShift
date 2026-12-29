@@ -53,6 +53,21 @@ function Get-DefaultWindowsFallbackWallpaper {
     return $preferred
 }
 
+function Get-AnimatedBackdropPath {
+    param([string]$FallbackStatic = '')
+    $candidates = @(
+        (Join-Path $ScriptDir 'assets\animated-placeholder.png'),
+        (Join-Path $ScriptDir 'Photos\animated-placeholder.png')
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c) { return $c }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($FallbackStatic) -and (Test-Path -LiteralPath $FallbackStatic)) {
+        return $FallbackStatic
+    }
+    return (Get-DefaultWindowsFallbackWallpaper)
+}
+
 # ------------------------------------------------------------
 # Logging with automatic rotation
 # ------------------------------------------------------------
@@ -460,6 +475,7 @@ function Update-WallShiftWallpapers {
         } else {
             $fallbackPath
         }
+        $animatedBackdropPath = Get-AnimatedBackdropPath -FallbackStatic $fallbackStaticPath
         if ([string]::IsNullOrWhiteSpace($mainPath) -or -not (Test-Path -LiteralPath $mainPath)) { $mainPath = $fallbackPath }
         if ([string]::IsNullOrWhiteSpace($secondaryPath) -or -not (Test-Path -LiteralPath $secondaryPath)) { $secondaryPath = $fallbackPath }
         foreach ($r in $tvRules) { if (-not $r.Wallpaper -or -not (Test-Path -LiteralPath $r.Wallpaper)) { $r.Wallpaper = $fallbackPath } }
@@ -676,7 +692,7 @@ function Update-WallShiftWallpapers {
                 try {
                     if ($isAnim) {
                         if ($ApplyOnce) {
-                            $Desktop.SetWallpaper($id, $fallbackStaticPath)
+                            $Desktop.SetWallpaper($id, $animatedBackdropPath)
                             $appliedAssignments[$id] = $target
                             $changeNotes.Add("$shortId -> $(Split-Path -Leaf $target) (animated; requires watcher)")
                         }
@@ -685,7 +701,7 @@ function Update-WallShiftWallpapers {
                             $mw = $b.Right - $b.Left
                             $mh = $b.Bottom - $b.Top
                             if (-not ($null -ne $script:AnimatedHosts -and $script:AnimatedHosts.ContainsKey($id))) {
-                                try { $Desktop.SetWallpaper($id, $fallbackStaticPath) } catch {}
+                                try { $Desktop.SetWallpaper($id, $animatedBackdropPath) } catch {}
                             }
                             $ok = Set-WallShiftAnimatedWallpaper -MonitorId $id -FilePath $target -Left $b.Left -Top $b.Top -Width $mw -Height $mh
                             if ($ok) {
