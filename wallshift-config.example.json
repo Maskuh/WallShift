@@ -1,0 +1,18 @@
+{
+    "Wallpaper": {
+        "AutoFallbackOnUntrustedNetwork": true,
+        "ForceFallbackWallpaper": false,
+        "PauseAutoSwitching": false,
+        "FallbackWallpaper": "C:\\Windows\\Web\\Wallpaper\\Windows\\img19.jpg",
+        "MainWallpaper": "",
+        "SecondaryWallpaper": "",
+        "PreferredPrimaryId": "",
+        "KnownSecondaryIds": [],
+        "TvMonitorRules": [],
+        "ResolutionRules": [],
+        "MainWallpaperPresets": [],
+        "DebounceMs": 150,
+        "ShowTrayIcon": true,
+        "LogMaxBytes": 1048576
+    }
+}

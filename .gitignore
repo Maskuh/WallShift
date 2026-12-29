@@ -1,0 +1,22 @@
+# Personal config & wallpapers (keep private!)
+wallshift-config.json
+Photos/*
+!Photos/.gitkeep
+
+# Runtime logs & backups
+*.log
+*.log.old
+Backups/
+
+# Build artifacts (publish compiled binaries on GitHub Releases)
+dist/
+*.exe
+*.apk
+*.idsig
+*.keystore
+
+# OS / editor clutter
+Thumbs.db
+desktop.ini
+.vscode/
+.DS_Store
