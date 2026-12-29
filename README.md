@@ -10,7 +10,7 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
 ![PowerShell](https://img.shields.io/badge/PowerShell-5.1-5391FE?style=flat-square&logo=powershell)
-![Version](https://img.shields.io/badge/version-1.1.1-6366F1?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.1.2-6366F1?style=flat-square)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-F97316?style=flat-square)
 
 </div>
@@ -89,7 +89,7 @@ flowchart LR
 
 ### Option 1 — Installer *(recommended)*
 
-1. Download **`WallShift-Setup-1.1.1.exe`** (and optionally verify it against **`SHA256SUMS.txt`**) from the [Releases](https://github.com/Maskuh/WallShift/releases) page.
+1. Download **`WallShift-Setup-1.1.2.exe`** (and optionally verify it against **`SHA256SUMS.txt`**) from the [Releases](https://github.com/Maskuh/WallShift/releases) page.
 2. Run the installer. It installs per-user under `%LOCALAPPDATA%\Programs\WallShift`, registers a Task Scheduler startup entry (optional checkbox), and launches WallShift immediately.
 3. **Double-click** the WallShift icon in your system tray (or right-click → **Settings...**), pick your wallpapers, and click **Save & Apply**.
 
@@ -189,11 +189,11 @@ WallShift/
 Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) on Windows:
 
 ```powershell
-.\build.ps1 -Version 1.1.1
+.\build.ps1 -Version 1.1.2
 ```
 
 Produces:
-- `dist\WallShift-Setup-1.1.1.exe`
+- `dist\WallShift-Setup-1.1.2.exe`
 - `dist\SHA256SUMS.txt`
 
 *(The `dist/`, `Photos/`, and `wallshift-config.json` paths are gitignored so personal artwork and compiled artifacts never pollute git history.)*

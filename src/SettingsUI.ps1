@@ -381,13 +381,49 @@ function Show-WallShiftSettingsDialog {
 
     $cmbRuleId = New-Object System.Windows.Forms.ComboBox
     $cmbRuleId.Location = New-Object System.Drawing.Point(18, 316)
-    $cmbRuleId.Size = New-Object System.Drawing.Size(120, 26)
+    $cmbRuleId.Size = New-Object System.Drawing.Size(140, 26)
     $cmbRuleId.BackColor = $bgInput; $cmbRuleId.ForeColor = $fgText; $cmbRuleId.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     foreach ($m in $DetectedMonitors) { [void]$cmbRuleId.Items.Add($m) }
+    foreach ($r in @($CurrentConfig.TvMonitorRules)) {
+        if ($null -ne $r -and -not [string]::IsNullOrWhiteSpace([string]$r.ShortId)) {
+            $rid = [string]$r.ShortId
+            if (-not $cmbRuleId.Items.Contains($rid)) { [void]$cmbRuleId.Items.Add($rid) }
+        }
+    }
     $pnlDisplays.Controls.Add($cmbRuleId)
 
-    $txtRuleWp = New-DarkTextBox '' 144 316 244
+    $txtRuleWp = New-DarkTextBox '' 164 316 224
     $pnlDisplays.Controls.Add($txtRuleWp)
+
+    $cmbRuleId.Add_SelectedIndexChanged({
+        $selId = $cmbRuleId.Text.Trim()
+        if (-not $selId) { return }
+        foreach ($existing in $lvRules.Items) {
+            if ([string]::Equals($existing.Text, $selId, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $txtRuleWp.Text = $existing.SubItems[1].Text
+                return
+            }
+        }
+    })
+
+    $upsertMonitorRule = {
+        $id = $cmbRuleId.Text.Trim(); $wp = $txtRuleWp.Text.Trim()
+        if (-not $id -or -not $wp) { return $false }
+        foreach ($existing in $lvRules.Items) {
+            if ([string]::Equals($existing.Text, $id, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $existing.SubItems[1].Text = $wp
+                $cmbRuleId.Text = ''; $txtRuleWp.Text = ''
+                return $true
+            }
+        }
+        $it = New-Object System.Windows.Forms.ListViewItem($id)
+        [void]$it.SubItems.Add($wp)
+        [void]$lvRules.Items.Add($it)
+        if (-not $cmbRuleId.Items.Contains($id)) { [void]$cmbRuleId.Items.Add($id) }
+        $cmbRuleId.Text = ''; $txtRuleWp.Text = ''
+        return $true
+    }
+
     $btnRuleBrowse = New-DarkButton '...' 392 315 36 26
     $btnRuleBrowse.Add_Click({
         $p = New-ImageBrowsePath $txtRuleWp.Text
@@ -395,15 +431,7 @@ function Show-WallShiftSettingsDialog {
     })
     $pnlDisplays.Controls.Add($btnRuleBrowse)
     $btnRuleAdd = New-DarkButton 'Add' 434 315 76 26
-    $btnRuleAdd.Add_Click({
-        $id = $cmbRuleId.Text.Trim(); $wp = $txtRuleWp.Text.Trim()
-        if ($id -and $wp) {
-            $it = New-Object System.Windows.Forms.ListViewItem($id)
-            [void]$it.SubItems.Add($wp)
-            [void]$lvRules.Items.Add($it)
-            $cmbRuleId.Text = ''; $txtRuleWp.Text = ''
-        }
-    })
+    $btnRuleAdd.Add_Click({ [void](& $upsertMonitorRule) })
     $pnlDisplays.Controls.Add($btnRuleAdd)
     $btnRuleDel = New-DarkButton 'Remove' 516 315 86 26
     $btnRuleDel.Add_Click({
@@ -652,6 +680,9 @@ function Show-WallShiftSettingsDialog {
     $dialogResult = $form.ShowDialog()
     $outputConfig = $null
     if ($dialogResult -eq [System.Windows.Forms.DialogResult]::OK) {
+        # Auto-commit any pending per-monitor rule typed/selected without clicking Add first
+        [void](& $upsertMonitorRule)
+
         $tvRulesOut = @()
         foreach ($it in $lvRules.Items) {
             $tvRulesOut += [PSCustomObject]@{ ShortId = $it.Text; Wallpaper = $it.SubItems[1].Text }

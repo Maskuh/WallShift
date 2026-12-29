@@ -439,7 +439,8 @@ function Update-WallShiftWallpapers {
     $forceFallback = [bool]$Config.ForceFallbackWallpaper
     $fallbackPath  = Resolve-WallShiftAssetPath -Root $ScriptDir -PathValue ([string]$Config.FallbackWallpaper)
     $mainPath      = Resolve-WallShiftAssetPath -Root $ScriptDir -PathValue ([string]$Config.MainWallpaper)
-    $secondaryPath = Resolve-WallShiftAssetPath -Root $ScriptDir -PathValue ([string]$Config.SecondaryWallpaper)
+    $secondaryRaw  = [string]$Config.SecondaryWallpaper
+    $secondaryPath = Resolve-WallShiftAssetPath -Root $ScriptDir -PathValue $secondaryRaw
 
     $tvRules = @()
     foreach ($rule in @($Config.TvMonitorRules)) {
@@ -477,7 +478,8 @@ function Update-WallShiftWallpapers {
         }
         $animatedBackdropPath = Get-AnimatedBackdropPath -FallbackStatic $fallbackStaticPath
         if ([string]::IsNullOrWhiteSpace($mainPath) -or -not (Test-Path -LiteralPath $mainPath)) { $mainPath = $fallbackPath }
-        if ([string]::IsNullOrWhiteSpace($secondaryPath) -or -not (Test-Path -LiteralPath $secondaryPath)) { $secondaryPath = $fallbackPath }
+        $hasSecondaryWallpaper = (-not [string]::IsNullOrWhiteSpace($secondaryRaw) -and -not [string]::IsNullOrWhiteSpace($secondaryPath) -and (Test-Path -LiteralPath $secondaryPath))
+        if (-not $hasSecondaryWallpaper) { $secondaryPath = $fallbackPath }
         foreach ($r in $tvRules) { if (-not $r.Wallpaper -or -not (Test-Path -LiteralPath $r.Wallpaper)) { $r.Wallpaper = $fallbackPath } }
         foreach ($r in $resRules) { if (-not $r.Wallpaper -or -not (Test-Path -LiteralPath $r.Wallpaper)) { $r.Wallpaper = $fallbackPath } }
 
@@ -524,30 +526,26 @@ function Update-WallShiftWallpapers {
             $fallbackReason = 'Duplicate/Mirror mode'
         }
 
-        # Check whether the current Windows primary display is a tablet (matches a resolution rule)
-        # or another real (non-tablet) monitor.
-        $primW = $primaryBounds.Right - $primaryBounds.Left
-        $primH = $primaryBounds.Bottom - $primaryBounds.Top
-        $primaryIsResolutionRuleDevice = $false
-        foreach ($rule in $resRules) {
-            if ($primW -eq $rule.Width -and $primH -eq $rule.Height) {
-                $primaryIsResolutionRuleDevice = $true
-                break
-            }
-        }
-
-        $primaryIsOtherRealMonitor = $false
-        foreach ($m in $activeMonitors) {
-            $mShort = Get-MonitorShortId $m.DevicePath
-            $matchesPrimary = (
-                $m.Bounds.Left -eq $primaryBounds.Left -and
-                $m.Bounds.Top -eq $primaryBounds.Top -and
-                $m.Bounds.Right -eq $primaryBounds.Right -and
-                $m.Bounds.Bottom -eq $primaryBounds.Bottom
-            )
-            if ($matchesPrimary -and -not $primaryIsResolutionRuleDevice -and (-not $preferredPrimaryId -or $mShort -ne $preferredPrimaryId)) {
-                $primaryIsOtherRealMonitor = $true
-                break
+        # Check whether PreferredPrimaryId is actively connected (and not a resolution-rule device).
+        $preferredIsActive = $false
+        if (-not [string]::IsNullOrWhiteSpace($preferredPrimaryId)) {
+            foreach ($m in $activeMonitors) {
+                $mShort = Get-MonitorShortId $m.DevicePath
+                if ($mShort -eq $preferredPrimaryId) {
+                    $mw = $m.Bounds.Right - $m.Bounds.Left
+                    $mh = $m.Bounds.Bottom - $m.Bounds.Top
+                    $isResDevice = $false
+                    foreach ($rule in $resRules) {
+                        if ($mw -eq $rule.Width -and $mh -eq $rule.Height) {
+                            $isResDevice = $true
+                            break
+                        }
+                    }
+                    if (-not $isResDevice) {
+                        $preferredIsActive = $true
+                        break
+                    }
+                }
             }
         }
 
@@ -592,14 +590,21 @@ function Update-WallShiftWallpapers {
                         $monitor.Bounds.Right -eq $primaryBounds.Right -and
                         $monitor.Bounds.Bottom -eq $primaryBounds.Bottom
                     )
-                    if ($isPrimary) {
+                    if ($preferredIsActive) {
+                        if ($shortId -eq $preferredPrimaryId) {
+                            $wallpaper = $mainPath
+                        }
+                        elseif ($hasSecondaryWallpaper -or ($shortId -in $knownSecondaryIds)) {
+                            $wallpaper = $secondaryPath
+                        }
+                        else {
+                            $wallpaper = $fallbackPath
+                        }
+                    }
+                    elseif ($isPrimary) {
                         $wallpaper = $mainPath
                     }
-                    elseif ($preferredPrimaryId -and $shortId -eq $preferredPrimaryId -and -not $primaryIsOtherRealMonitor) {
-                        # Keep MainWallpaper on PreferredPrimaryId unless another real monitor is primary.
-                        $wallpaper = $mainPath
-                    }
-                    elseif ($shortId -in $knownSecondaryIds) {
+                    elseif ($hasSecondaryWallpaper -or ($shortId -in $knownSecondaryIds)) {
                         $wallpaper = $secondaryPath
                     }
                     else {
