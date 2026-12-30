@@ -214,7 +214,7 @@ WallShift installs a standard Windows uninstaller accessible from **Settings →
 
 ## Roadmap
 
-- [ ] Cross-platform **Linux** edition (Python 3 backend for `xrandr` / `wlr-randr` / `hyprctl`, KDE / Hyprland / Sway / GNOME composite canvas, and `nmcli` network awareness) reusing the same `wallshift-config.json` schema.
+- [x] Cross-platform **Linux** edition (see [`linux/`](linux/README.md) — Python 3 + Mutter D-Bus / KDE / Sway / Hyprland / X11 + `nmcli`, sharing the same `wallshift-config.json` schema)
 - [ ] Optional code signing in CI for zero SmartScreen warnings.
 - [ ] Screenshots / GIF preview inside README.
 

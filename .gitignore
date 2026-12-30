@@ -15,7 +15,9 @@ dist/
 *.idsig
 *.keystore
 
-# OS / editor clutter
+# OS / editor / Python clutter
+__pycache__/
+*.pyc
 Thumbs.db
 desktop.ini
 .vscode/

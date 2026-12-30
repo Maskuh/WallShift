@@ -50,3 +50,9 @@ jobs:
           if not exist bin mkdir bin
           cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 src\native\WallShiftVideo.cpp /Fo:bin\WallShiftVideo.obj /Fe:bin\WallShiftVideo.exe /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF
           del /q bin\WallShiftVideo.obj
+
+      - name: Python syntax check (Linux port)
+        shell: powershell
+        run: |
+          python -m py_compile linux\wallshift.py
+          Write-Host "OK: linux/wallshift.py syntax valid"
