@@ -283,9 +283,9 @@ def get_monitors_gnome() -> list[Monitor]:
             # Use logical width/height divided by scale only when Mutter reports physical mode
             logical_w = max(1, int(round(lw / max(scale, 0.25))))
             logical_h = max(1, int(round(lh / max(scale, 0.25))))
-            short_id = f"{mv}{mp}".strip() if (mv or mp) else conn
-            if short_id.lower() in ("unknown", ""):
-                short_id = conn
+            v_clean = "" if mv.strip().lower() in ("", "unknown") else mv.strip()
+            p_clean = "" if mp.strip().lower() in ("", "unknown") else mp.strip()
+            short_id = f"{v_clean}{p_clean}" if (v_clean or p_clean) else conn
             out.append(Monitor(
                 connector=conn,
                 short_id=short_id,
