@@ -41,7 +41,7 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\scripts\Manage-WatcherTask.ps1"; DestDir: "{app}\setup"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\WallShift\WallShift Settings"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\MonitorWatcher.ps1"" -OpenSettings"; WorkingDir: "{app}"; IconFilename: "{app}\Photos\WallShift.ico"
+Name: "{autoprograms}\WallShift\WallShift Settings"; Filename: "{app}\WallShift.exe"; Parameters: "--settings"; WorkingDir: "{app}"; IconFilename: "{app}\Photos\WallShift.ico"
 Name: "{autoprograms}\WallShift\Start WallShift"; Filename: "{app}\WallShift.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Photos\WallShift.ico"
 Name: "{autoprograms}\WallShift\Uninstall WallShift"; Filename: "{uninstallexe}"
 

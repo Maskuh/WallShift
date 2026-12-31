@@ -23,6 +23,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include "SettingsDialog.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1250,14 +1251,112 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
     SetTimer(g_hwnd, TIMER_TRIM, 1500, nullptr);
 }
 
+static void SaveFullSettings(const SettingsData& d) {
+    if (g_rawRoot.type != JVal::Obj) g_rawRoot.type = JVal::Obj;
+    JVal* wp = g_rawRoot.getMut(L"Wallpaper");
+    if (!wp || wp->type != JVal::Obj) {
+        JVal obj; obj.type = JVal::Obj;
+        g_rawRoot.set(L"Wallpaper", obj);
+        wp = g_rawRoot.getMut(L"Wallpaper");
+    }
+    auto setB = [&](const wchar_t* k, bool v) { JVal x; x.type = JVal::Bool; x.b = v; wp->set(k, x); };
+    auto setI = [&](const wchar_t* k, int v)  { JVal x; x.type = JVal::Num;  x.n = (double)v; wp->set(k, x); };
+    auto setS = [&](const wchar_t* k, const std::wstring& v) { JVal x; x.type = JVal::Str; x.s = v; wp->set(k, x); };
+
+    setB(L"AutoFallbackOnUntrustedNetwork", d.autoFallback);
+    setB(L"ForceFallbackWallpaper", d.forceFallback);
+    setB(L"PauseAutoSwitching", d.pauseAutoSwitching);
+    setB(L"PauseAnimatedOnFullscreen", d.pauseAnimatedOnFullscreen);
+    setB(L"ShowTrayIcon", d.showTrayIcon);
+    setI(L"DebounceMs", d.debounceMs);
+    setS(L"FallbackWallpaper", d.fallbackWallpaper);
+    setS(L"MainWallpaper", d.mainWallpaper);
+    setS(L"SecondaryWallpaper", d.secondaryWallpaper);
+    setS(L"PreferredPrimaryId", d.preferredPrimaryId);
+
+    // Always serialize list keys as JSON arrays [...]
+    JVal secArr; secArr.type = JVal::Arr;
+    for (const auto& s : g_cfg.knownSecondaryIds) { JVal x; x.type = JVal::Str; x.s = s; secArr.arr.push_back(x); }
+    wp->set(L"KnownSecondaryIds", secArr);
+
+    JVal tvArr; tvArr.type = JVal::Arr;
+    for (const auto& r : d.tvRules) {
+        JVal o; o.type = JVal::Obj;
+        JVal a; a.type = JVal::Str; a.s = r.shortId; o.set(L"ShortId", a);
+        JVal b; b.type = JVal::Str; b.s = r.wallpaper; o.set(L"Wallpaper", b);
+        tvArr.arr.push_back(o);
+    }
+    wp->set(L"TvMonitorRules", tvArr);
+
+    JVal resArr; resArr.type = JVal::Arr;
+    for (const auto& r : d.resRules) {
+        JVal o; o.type = JVal::Obj;
+        JVal wv; wv.type = JVal::Num; wv.n = r.width; o.set(L"Width", wv);
+        JVal hv; hv.type = JVal::Num; hv.n = r.height; o.set(L"Height", hv);
+        JVal p; p.type = JVal::Str; p.s = r.wallpaper; o.set(L"Wallpaper", p);
+        JVal lb; lb.type = JVal::Str; lb.s = std::to_wstring(r.width) + L"x" + std::to_wstring(r.height); o.set(L"Label", lb);
+        resArr.arr.push_back(o);
+    }
+    wp->set(L"ResolutionRules", resArr);
+
+    JVal preArr; preArr.type = JVal::Arr;
+    for (const auto& pr : d.presets) {
+        JVal o; o.type = JVal::Obj;
+        JVal a; a.type = JVal::Str; a.s = pr.label; o.set(L"Label", a);
+        JVal b; b.type = JVal::Str; b.s = pr.wallpaper; o.set(L"Wallpaper", b);
+        preArr.arr.push_back(o);
+    }
+    wp->set(L"MainWallpaperPresets", preArr);
+
+    std::string out;
+    JsonSerialize(g_rawRoot, out, 0);
+    out += "\n";
+    std::wstring tmp = g_configPath + L".tmp";
+    HANDLE fh = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (fh != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        WriteFile(fh, out.data(), (DWORD)out.size(), &wr, nullptr);
+        CloseHandle(fh);
+        MoveFileExW(tmp.c_str(), g_configPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    LoadConfig();
+}
+
+static void OnSettingsSavedCallback(const SettingsData& updated) {
+    SaveFullSettings(updated);
+    WriteLog(L"Settings saved from native UI.");
+    ApplyWallpapers(L"Settings UI saved", true, true);
+}
+
 // ------------------------------------------------------------
-// On-demand Settings UI launcher (zero resident PowerShell!)
+// Instant native C++ Settings UI launcher (<30 ms, zero PowerShell!)
 // ------------------------------------------------------------
 static void LaunchSettingsUi() {
-    std::wstring psScript = g_rootDir + L"\\MonitorWatcher.ps1";
-    if (!FileExistsW(psScript)) { WriteLog(L"ERROR: MonitorWatcher.ps1 not found for Settings UI."); return; }
-    std::wstring params = L"-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + psScript + L"\" -OpenSettings";
-    ShellExecuteW(nullptr, L"open", L"powershell.exe", params.c_str(), g_rootDir.c_str(), SW_HIDE);
+    LoadConfig();
+    SettingsData init;
+    init.autoFallback = g_cfg.autoFallback;
+    init.forceFallback = g_cfg.forceFallback;
+    init.pauseAutoSwitching = g_cfg.pauseAutoSwitching;
+    init.pauseAnimatedOnFullscreen = g_cfg.pauseAnimatedOnFullscreen;
+    init.showTrayIcon = g_cfg.showTrayIcon;
+    init.debounceMs = g_cfg.debounceMs;
+    init.fallbackWallpaper = g_cfg.fallbackWallpaper;
+    init.mainWallpaper = g_cfg.mainWallpaper;
+    init.secondaryWallpaper = g_cfg.secondaryWallpaper;
+    init.preferredPrimaryId = g_cfg.preferredPrimaryId;
+    for (const auto& r : g_cfg.tvRules) init.tvRules.push_back({ r.shortId, r.wallpaper });
+    for (const auto& r : g_cfg.resRules) init.resRules.push_back({ r.width, r.height, r.wallpaper });
+    for (const auto& p : g_cfg.presets) init.presets.push_back({ p.label, p.wallpaper });
+
+    std::vector<SettingsMonitorItem> items;
+    auto mons = GetMonitors();
+    for (const auto& m : mons) {
+        if (!m.hasBounds || m.shortId.empty() || m.shortId == L"Unknown") continue;
+        std::wstring lbl = m.shortId + L" (" + std::to_wstring(m.width()) + L"x" + std::to_wstring(m.height()) + (m.isPrimary ? L", Primary)" : L")");
+        items.push_back({ m.shortId, lbl });
+    }
+
+    ShowNativeSettingsDialog(nullptr, g_hInst, g_rootDir, g_logPath, g_iconPath, items, init, ShowIdentifyOverlays, OnSettingsSavedCallback);
 }
 
 // ------------------------------------------------------------
@@ -1463,6 +1562,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (lp == WM_RBUTTONUP || lp == WM_LBUTTONUP || lp == WM_CONTEXTMENU) ShowTrayMenu();
         else if (lp == WM_LBUTTONDBLCLK) LaunchSettingsUi();
         return 0;
+    case WM_APP + 3:
+        LaunchSettingsUi();
+        return 0;
     case WM_CONFIG_CHANGED:
         QueueUpdate(L"Config file changed", true, false, true);
         return 0;
@@ -1516,13 +1618,18 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
     g_hInst = hInst;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
+    bool openSettingsArg = (cmdLine && wcsstr(cmdLine, L"--settings") != nullptr);
     g_mutex = CreateMutexW(nullptr, TRUE, MUTEX_NAME);
     if (!g_mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
         if (g_mutex) CloseHandle(g_mutex);
+        if (openSettingsArg) {
+            HWND existing = FindWindowW(WND_CLASS, L"WallShift Watcher");
+            if (existing) PostMessageW(existing, WM_APP + 3, 0, 0);
+        }
         return 0;
     }
 
@@ -1576,6 +1683,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
     WriteLog(L"Native WallShift watcher started (debounce: " + std::to_wstring(g_cfg.debounceMs) + L" ms).");
     ApplyWallpapers(L"Startup", true, true);
+    if (openSettingsArg) LaunchSettingsUi();
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

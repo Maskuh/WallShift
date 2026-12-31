@@ -44,11 +44,13 @@ if ($vcvars) {
         Remove-Item -LiteralPath $objV -Force -ErrorAction SilentlyContinue
     }
     if (Test-Path $nativeWatchSrc) {
-        Write-Host 'Compiling native WallShift.exe (Win32 watcher + tray)...'
+        Write-Host 'Compiling native WallShift.exe (Win32 watcher + tray + Settings UI)...'
+        $nativeDlgSrc = Join-Path $Root 'src\native\SettingsDialog.cpp'
         $objW = Join-Path $Bin 'WallShiftWatcher.obj'
-        cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeWatchSrc`" /Fo:`"$objW`" /Fe:`"$nativeWatchExe`" /link $resLink /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
+        $objD = Join-Path $Bin 'SettingsDialog.obj'
+        cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 /c `"$nativeWatchSrc`" /Fo:`"$objW`" && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 /c `"$nativeDlgSrc`" /Fo:`"$objD`" && link.exe /nologo /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF /OUT:`"$nativeWatchExe`" `"$objW`" `"$objD`" $resLink"
         if ($LASTEXITCODE -ne 0) { throw "WallShiftWatcher compile failed with exit code $LASTEXITCODE" }
-        Remove-Item -LiteralPath $objW -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $objW, $objD -Force -ErrorAction SilentlyContinue
     }
     Remove-Item -LiteralPath $resFile -Force -ErrorAction SilentlyContinue
 } elseif (-not (Test-Path $nativeVideoExe) -or -not (Test-Path $nativeWatchExe)) {
