@@ -11,6 +11,7 @@ Backups/
 # Build artifacts (publish compiled binaries on GitHub Releases)
 dist/
 *.exe
+*.deb
 *.apk
 *.idsig
 *.keystore

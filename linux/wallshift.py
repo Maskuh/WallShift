@@ -106,6 +106,7 @@ def find_default_linux_fallback() -> str:
 def find_animated_backdrop(base_dir: Path, fallback_static: str) -> str:
     for cand in (
         base_dir / "assets" / "animated-placeholder.png",
+        Path("/usr/share/wallshift/assets/animated-placeholder.png"),
         REPO_ROOT / "assets" / "animated-placeholder.png",
         base_dir / "Photos" / "animated-placeholder.png",
     ):
@@ -944,6 +945,8 @@ class WallShiftLinux:
     def get_icon_path(self) -> str:
         for cand in (
             self.base_dir / "assets" / "wallshift-logo.png",
+            Path("/usr/share/wallshift/assets/wallshift-logo.png"),
+            Path("/usr/share/icons/hicolor/256x256/apps/wallshift-settings.png"),
             REPO_ROOT / "assets" / "wallshift-logo.png",
             self.base_dir / "Photos" / "wallshift-logo.png",
         ):
@@ -1310,8 +1313,23 @@ def main() -> int:
     args = parser.parse_args()
 
     default_base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "wallshift"
-    base_dir = default_base if (default_base / "wallshift-config.json").exists() else SCRIPT_DIR
+    is_system_install = str(SCRIPT_DIR).startswith("/usr/")
+    if is_system_install:
+        base_dir = default_base
+        (base_dir / "Photos").mkdir(parents=True, exist_ok=True)
+    else:
+        base_dir = default_base if (default_base / "wallshift-config.json").exists() else SCRIPT_DIR
     config_path = Path(args.config).expanduser().resolve() if args.config else (base_dir / "wallshift-config.json")
+    if is_system_install and not config_path.exists():
+        example = Path("/usr/share/wallshift/wallshift-config.example.json")
+        if example.is_file():
+            try:
+                data = json.loads(example.read_text(encoding="utf-8"))
+                data.setdefault("Wallpaper", {})["FallbackWallpaper"] = ""
+                config_path.parent.mkdir(parents=True, exist_ok=True)
+                config_path.write_text(json.dumps(data, indent=4) + "\n", encoding="utf-8")
+            except Exception:
+                pass
 
     ws = WallShiftLinux(base_dir=base_dir, config_path=config_path, console=args.console or args.apply_once)
 
