@@ -886,6 +886,36 @@ class WallShiftLinux:
         except Exception as exc:
             self.logger.write(f"WARNING: Config file watch unavailable: {exc}")
 
+        # Watch Photos/ directory so new wallpapers appear in the tray menu immediately
+        photos_monitor = None
+        photos_pending: list[int | None] = [None]
+
+        def schedule_tray_refresh(*_a: Any) -> None:
+            if self.tray is None:
+                return
+            if photos_pending[0] is not None:
+                GLib.source_remove(photos_pending[0])
+
+            def _rebuild() -> bool:
+                photos_pending[0] = None
+                if self.tray is not None:
+                    try:
+                        self.tray.rebuild_menu()
+                    except Exception:
+                        pass
+                return False
+
+            photos_pending[0] = GLib.timeout_add(300, _rebuild)
+
+        try:
+            photos_dir = self.base_dir / "Photos"
+            photos_dir.mkdir(parents=True, exist_ok=True)
+            gp = Gio.File.new_for_path(str(photos_dir))
+            photos_monitor = gp.monitor_directory(Gio.FileMonitorFlags.NONE, None)
+            photos_monitor.connect("changed", schedule_tray_refresh)
+        except Exception as exc:
+            self.logger.write(f"WARNING: Photos folder watch unavailable: {exc}")
+
         use_gtk = False
 
         def _stop(*_a: Any) -> None:
@@ -974,6 +1004,7 @@ class WallShiftLinux:
                 except Exception:
                     pass
             _ = file_monitor
+            _ = photos_monitor
             self.logger.write("WallShift Linux daemon stopped.")
         return 0
 
