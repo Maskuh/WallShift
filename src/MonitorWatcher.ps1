@@ -649,6 +649,12 @@ function Update-WallShiftWallpapers {
                 $baseId  = Get-MonitorBaseId $id
                 $wallpaper = $null
 
+                if (-not $monitor.HasBounds) {
+                    $hadUnboundedMonitor = $true
+                    $skipped.Add($shortId)
+                    continue
+                }
+
                 # Specific per-monitor rules (ShortId / unique UID) take priority over generic resolution rules.
                 foreach ($rule in $tvRules) {
                     if ($shortId -eq $rule.ShortId) {
@@ -890,7 +896,7 @@ if ($OpenSettings) {
         $monInfos = Get-MonitorIdentifyList -Desktop $dw
         $dw.Dispose()
     } catch {}
-    $detected = @($monInfos | Where-Object { $_.ShortId -and $_.ShortId -ne 'Unknown' } | ForEach-Object { $_.Label })
+    $detected = @($monInfos | Where-Object { $_.HasBounds -and $_.ShortId -and $_.ShortId -ne 'Unknown' } | ForEach-Object { $_.Label })
     $updated = Show-WallShiftSettingsDialog -RootDir $ScriptDir -CurrentConfig $cfgNow -DetectedMonitors $detected -IconPath $IconPath -OnIdentify {
         Show-WallShiftIdentifyOverlay -MonitorInfos $monInfos
     }
@@ -1690,7 +1696,7 @@ try {
     $watcher.OpenSettingsCallback = [Action]{
         $cfgNow = Get-WallpaperSettings
         $monInfos = Get-MonitorIdentifyList -Desktop $script:DesktopInterop
-        $detected = @($monInfos | Where-Object { $_.ShortId -and $_.ShortId -ne 'Unknown' } | ForEach-Object { $_.Label })
+        $detected = @($monInfos | Where-Object { $_.HasBounds -and $_.ShortId -and $_.ShortId -ne 'Unknown' } | ForEach-Object { $_.Label })
         $updated = Show-WallShiftSettingsDialog -RootDir $ScriptDir -CurrentConfig $cfgNow -DetectedMonitors $detected -IconPath $IconPath -OnIdentify {
             Show-WallShiftIdentifyOverlay -MonitorInfos (Get-MonitorIdentifyList -Desktop $script:DesktopInterop)
         }

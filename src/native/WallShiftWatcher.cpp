@@ -1058,10 +1058,15 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
 
     if (useFb) {
         for (const auto& m : mons) {
+            if (!m.hasBounds) continue;
             g_menuMonitors.push_back({ m.shortId + L" = " + GetFileNameW(fbStatic), m.shortId });
         }
     } else {
         for (const auto& m : mons) {
+            if (!m.hasBounds) {
+                skipped.push_back(m.shortId);
+                continue;
+            }
             std::wstring target;
             // Specific per-monitor rules take priority over generic resolution rules.
             for (const auto& r : g_cfg.tvRules) {
