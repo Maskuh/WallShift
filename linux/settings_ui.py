@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""
+Dark 3-tab GTK3 Settings UI for WallShift Linux.
+Mirrors the Windows WallShift Settings window (Displays, Presets & Resolutions, Fallback & General).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+DARK_CSS = b"""
+window, dialog {
+    background-color: #12141a;
+    color: #f1f5f9;
+    font-family: "Segoe UI", "Ubuntu", "Sans";
+    font-size: 13px;
+}
+.header-title {
+    font-size: 19px;
+    font-weight: 700;
+    color: #f8fafc;
+}
+.header-sub, .muted {
+    color: #94a3b8;
+    font-size: 12px;
+}
+notebook > header {
+    background-color: #12141a;
+    border: none;
+}
+notebook > header > tabs > tab {
+    background-color: #12141a;
+    color: #94a3b8;
+    padding: 8px 16px;
+    border: none;
+    border-top-left-radius: 6px;
+    border-top-right-radius: 6px;
+}
+notebook > header > tabs > tab:checked {
+    background-color: #1a1d26;
+    color: #f1f5f9;
+    font-weight: 600;
+}
+notebook > stack {
+    background-color: #1a1d26;
+    border: 1px solid #383f4f;
+    border-radius: 6px;
+}
+entry, combobox button, spinbutton, treeview.view {
+    background-color: #252934;
+    color: #f1f5f9;
+    border: 1px solid #383f4f;
+    border-radius: 4px;
+}
+treeview.view:selected {
+    background-color: #4338ca;
+    color: #f8fafc;
+}
+treeview.view header button {
+    background-color: #1f232d;
+    color: #94a3b8;
+    font-weight: 600;
+    border-color: #383f4f;
+}
+button {
+    background-color: #252934;
+    color: #f1f5f9;
+    border: 1px solid #383f4f;
+    border-radius: 5px;
+    padding: 5px 12px;
+}
+button:hover {
+    background-color: #343a4a;
+}
+button.primary {
+    background-color: #6366f1;
+    color: #ffffff;
+    border: none;
+    font-weight: 600;
+}
+button.primary:hover {
+    background-color: #7376f5;
+}
+checkbutton label {
+    color: #f1f5f9;
+}
+.preview-box {
+    background-color: #0e1016;
+    border: 1px solid #383f4f;
+    border-radius: 4px;
+}
+"""
+
+
+def _list_system_backgrounds() -> list[str]:
+    exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+    out: list[str] = []
+    bg_root = Path("/usr/share/backgrounds")
+    if bg_root.is_dir():
+        for p in sorted(bg_root.rglob("*")):
+            if p.is_file() and p.suffix.lower() in exts:
+                out.append(str(p))
+    return out
+
+
+def _to_relative(base_dir: Path, chosen: str) -> str:
+    if not chosen:
+        return ""
+    try:
+        full = Path(chosen).resolve()
+        root = base_dir.resolve()
+        rel = full.relative_to(root)
+        return str(rel)
+    except Exception:
+        return chosen
+
+
+def _resolve_display_path(base_dir: Path, val: str) -> str:
+    if not val or not val.strip():
+        return ""
+    p = Path(os.path.expanduser(val.strip().replace("\\", os.sep)))
+    return str(p if p.is_absolute() else (base_dir / p).resolve())
+
+
+def open_settings_dialog(
+    base_dir: Path,
+    current_cfg: dict[str, Any],
+    detected_monitors: list[str],
+    icon_path: str = "",
+    on_save: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any] | None:
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GdkPixbuf, Gtk
+
+    provider = Gtk.CssProvider()
+    provider.load_from_data(DARK_CSS)
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+    )
+
+    win = Gtk.Window(title="WallShift Settings")
+    win.set_default_size(680, 560)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    if icon_path and os.path.isfile(icon_path):
+        try:
+            win.set_icon_from_file(icon_path)
+        except Exception:
+            pass
+
+    result_box: list[dict[str, Any] | None] = [None]
+
+    def browse_media(initial: str = "") -> str | None:
+        dlg = Gtk.FileChooserDialog(
+            title="Select Wallpaper Image or Video",
+            parent=win,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+        flt = Gtk.FileFilter()
+        flt.set_name("Wallpapers & Videos")
+        for pat in ("*.png", "*.jpg", "*.jpeg", "*.bmp", "*.webp", "*.gif", "*.mp4", "*.mov", "*.wmv", "*.m4v"):
+            flt.add_pattern(pat)
+            flt.add_pattern(pat.upper())
+        dlg.add_filter(flt)
+        flt_all = Gtk.FileFilter()
+        flt_all.set_name("All files")
+        flt_all.add_pattern("*")
+        dlg.add_filter(flt_all)
+
+        photos_dir = base_dir / "Photos"
+        if initial and os.path.exists(initial):
+            dlg.set_current_folder(str(Path(initial).parent))
+        elif photos_dir.is_dir():
+            dlg.set_current_folder(str(photos_dir))
+        elif os.path.isdir("/usr/share/backgrounds"):
+            dlg.set_current_folder("/usr/share/backgrounds")
+
+        chosen = None
+        if dlg.run() == Gtk.ResponseType.OK:
+            chosen = dlg.get_filename()
+        dlg.destroy()
+        return chosen
+
+    def make_label(text: str, css_class: str = "", bold: bool = False) -> Gtk.Label:
+        lbl = Gtk.Label()
+        lbl.set_xalign(0.0)
+        if bold:
+            lbl.set_markup(f"<b>{text}</b>")
+        else:
+            lbl.set_text(text)
+        if css_class:
+            lbl.get_style_context().add_class(css_class)
+        return lbl
+
+    def make_entry_browse(initial: str) -> tuple[Gtk.Box, Gtk.Entry]:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        entry = Gtk.Entry()
+        entry.set_text(initial)
+        btn = Gtk.Button(label="Browse...")
+
+        def _on_browse(*_a: Any) -> None:
+            p = browse_media(_resolve_display_path(base_dir, entry.get_text()))
+            if p:
+                entry.set_text(_to_relative(base_dir, p))
+
+        btn.connect("clicked", _on_browse)
+        row.pack_start(entry, True, True, 0)
+        row.pack_start(btn, False, False, 0)
+        return row, entry
+
+    outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    outer.set_border_width(18)
+    win.add(outer)
+
+    outer.pack_start(make_label("WallShift Settings", "header-title"), False, False, 0)
+    outer.pack_start(
+        make_label("Configure per-monitor wallpapers, quick presets, and optional fallback.", "header-sub"),
+        False, False, 0,
+    )
+
+    notebook = Gtk.Notebook()
+    outer.pack_start(notebook, True, True, 0)
+
+    # ------------------------------------------------------------
+    # TAB 1: DISPLAYS
+    # ------------------------------------------------------------
+    tab_displays = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    tab_displays.set_border_width(16)
+    notebook.append_page(tab_displays, Gtk.Label(label="Displays"))
+
+    tab_displays.pack_start(make_label("Main monitor wallpaper:", bold=True), False, False, 0)
+    row_main, ent_main = make_entry_browse(str(current_cfg.get("MainWallpaper", "")))
+    tab_displays.pack_start(row_main, False, False, 0)
+
+    tab_displays.pack_start(make_label("Secondary monitor wallpaper:", bold=True), False, False, 2)
+    row_sec, ent_sec = make_entry_browse(str(current_cfg.get("SecondaryWallpaper", "")))
+    tab_displays.pack_start(row_sec, False, False, 0)
+
+    tab_displays.pack_start(make_label("Preferred primary monitor (optional):", bold=True), False, False, 2)
+    pref_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    cmb_pref = Gtk.ComboBoxText()
+    cmb_pref.append_text("(Auto)")
+    for m in detected_monitors:
+        cmb_pref.append_text(m)
+    cur_pref = str(current_cfg.get("PreferredPrimaryId", "") or "").strip()
+    if cur_pref:
+        if cur_pref not in detected_monitors:
+            cmb_pref.append_text(cur_pref)
+        idx = 1 + (detected_monitors.index(cur_pref) if cur_pref in detected_monitors else len(detected_monitors))
+        cmb_pref.set_active(idx)
+    else:
+        cmb_pref.set_active(0)
+    cmb_pref.set_size_request(240, -1)
+    pref_row.pack_start(cmb_pref, False, False, 0)
+    pref_row.pack_start(make_label("Detected monitor IDs appear automatically.", "muted"), True, True, 0)
+    tab_displays.pack_start(pref_row, False, False, 0)
+
+    tab_displays.pack_start(make_label("Per-monitor rules (TV / specific ShortId):", bold=True), False, False, 2)
+    store_rules = Gtk.ListStore(str, str)
+    for r in current_cfg.get("TvMonitorRules", []):
+        if isinstance(r, dict) and r.get("ShortId"):
+            store_rules.append([str(r["ShortId"]), str(r.get("Wallpaper", ""))])
+
+    tv_rules = Gtk.TreeView(model=store_rules)
+    tv_rules.append_column(Gtk.TreeViewColumn("Monitor ID", Gtk.CellRendererText(), text=0))
+    tv_rules.append_column(Gtk.TreeViewColumn("Wallpaper", Gtk.CellRendererText(), text=1))
+    sw_rules = Gtk.ScrolledWindow()
+    sw_rules.set_min_content_height(105)
+    sw_rules.add(tv_rules)
+    tab_displays.pack_start(sw_rules, True, True, 0)
+
+    rule_edit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    cmb_rule_id = Gtk.ComboBoxText.new_with_entry()
+    cmb_rule_id.set_size_request(140, -1)
+    rule_ids_seen: set[str] = set()
+    for m in detected_monitors:
+        cmb_rule_id.append_text(m)
+        rule_ids_seen.add(m)
+    for row in store_rules:
+        if row[0] not in rule_ids_seen:
+            cmb_rule_id.append_text(row[0])
+            rule_ids_seen.add(row[0])
+    ent_rule_wp = Gtk.Entry()
+    ent_rule_wp.set_placeholder_text("Wallpaper path...")
+    btn_rule_br = Gtk.Button(label="...")
+    btn_rule_add = Gtk.Button(label="Add")
+    btn_rule_del = Gtk.Button(label="Remove")
+
+    def _on_rule_id_changed(*_a: Any) -> None:
+        sid = (cmb_rule_id.get_active_text() or "").strip()
+        for row in store_rules:
+            if row[0].lower() == sid.lower():
+                ent_rule_wp.set_text(row[1])
+                return
+
+    def _upsert_rule() -> None:
+        sid = (cmb_rule_id.get_active_text() or "").strip()
+        wp = ent_rule_wp.get_text().strip()
+        if not sid or not wp:
+            return
+        for row in store_rules:
+            if row[0].lower() == sid.lower():
+                row[1] = wp
+                cmb_rule_id.get_child().set_text("")
+                ent_rule_wp.set_text("")
+                return
+        store_rules.append([sid, wp])
+        if sid not in rule_ids_seen:
+            cmb_rule_id.append_text(sid)
+            rule_ids_seen.add(sid)
+        cmb_rule_id.get_child().set_text("")
+        ent_rule_wp.set_text("")
+
+    cmb_rule_id.connect("changed", _on_rule_id_changed)
+    btn_rule_br.connect("clicked", lambda *_a: (p := browse_media(ent_rule_wp.get_text())) and ent_rule_wp.set_text(_to_relative(base_dir, p)))
+    btn_rule_add.connect("clicked", lambda *_a: _upsert_rule())
+    btn_rule_del.connect("clicked", lambda *_a: (sel := tv_rules.get_selection().get_selected())[1] and store_rules.remove(sel[1]))
+    rule_edit.pack_start(cmb_rule_id, False, False, 0)
+    rule_edit.pack_start(ent_rule_wp, True, True, 0)
+    rule_edit.pack_start(btn_rule_br, False, False, 0)
+    rule_edit.pack_start(btn_rule_add, False, False, 0)
+    rule_edit.pack_start(btn_rule_del, False, False, 0)
+    tab_displays.pack_start(rule_edit, False, False, 0)
+
+    # ------------------------------------------------------------
+    # TAB 2: PRESETS & RESOLUTIONS
+    # ------------------------------------------------------------
+    tab_presets = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    tab_presets.set_border_width(16)
+    notebook.append_page(tab_presets, Gtk.Label(label="Presets & Resolutions"))
+
+    tab_presets.pack_start(make_label("Tray quick-switch presets (leave empty to auto-list Photos/):", bold=True), False, False, 0)
+    store_pre = Gtk.ListStore(str, str)
+    for p in current_cfg.get("MainWallpaperPresets", []):
+        if isinstance(p, dict) and p.get("Label"):
+            store_pre.append([str(p["Label"]), str(p.get("Wallpaper", ""))])
+    tv_pre = Gtk.TreeView(model=store_pre)
+    tv_pre.append_column(Gtk.TreeViewColumn("Label", Gtk.CellRendererText(), text=0))
+    tv_pre.append_column(Gtk.TreeViewColumn("Wallpaper", Gtk.CellRendererText(), text=1))
+    sw_pre = Gtk.ScrolledWindow()
+    sw_pre.set_min_content_height(110)
+    sw_pre.add(tv_pre)
+    tab_presets.pack_start(sw_pre, True, True, 0)
+
+    pre_edit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    ent_pre_lbl = Gtk.Entry()
+    ent_pre_lbl.set_placeholder_text("Label")
+    ent_pre_lbl.set_size_request(140, -1)
+    ent_pre_wp = Gtk.Entry()
+    ent_pre_wp.set_placeholder_text("Wallpaper path...")
+    btn_pre_br = Gtk.Button(label="...")
+    btn_pre_add = Gtk.Button(label="Add")
+    btn_pre_del = Gtk.Button(label="Remove")
+
+    def _on_pre_br(*_a: Any) -> None:
+        p = browse_media(ent_pre_wp.get_text())
+        if p:
+            ent_pre_wp.set_text(_to_relative(base_dir, p))
+            if not ent_pre_lbl.get_text().strip():
+                ent_pre_lbl.set_text(Path(p).stem)
+
+    def _add_pre(*_a: Any) -> None:
+        lb = ent_pre_lbl.get_text().strip()
+        wp = ent_pre_wp.get_text().strip()
+        if lb and wp:
+            store_pre.append([lb, wp])
+            ent_pre_lbl.set_text("")
+            ent_pre_wp.set_text("")
+
+    btn_pre_br.connect("clicked", _on_pre_br)
+    btn_pre_add.connect("clicked", _add_pre)
+    btn_pre_del.connect("clicked", lambda *_a: (sel := tv_pre.get_selection().get_selected())[1] and store_pre.remove(sel[1]))
+    pre_edit.pack_start(ent_pre_lbl, False, False, 0)
+    pre_edit.pack_start(ent_pre_wp, True, True, 0)
+    pre_edit.pack_start(btn_pre_br, False, False, 0)
+    pre_edit.pack_start(btn_pre_add, False, False, 0)
+    pre_edit.pack_start(btn_pre_del, False, False, 0)
+    tab_presets.pack_start(pre_edit, False, False, 0)
+
+    tab_presets.pack_start(make_label("Resolution rules (e.g. portrait/landscape displays):", bold=True), False, False, 4)
+    store_res = Gtk.ListStore(str, str, str)
+    for rr in current_cfg.get("ResolutionRules", []):
+        if isinstance(rr, dict):
+            store_res.append([str(rr.get("Width", "")), str(rr.get("Height", "")), str(rr.get("Wallpaper", ""))])
+    tv_res = Gtk.TreeView(model=store_res)
+    tv_res.append_column(Gtk.TreeViewColumn("Width", Gtk.CellRendererText(), text=0))
+    tv_res.append_column(Gtk.TreeViewColumn("Height", Gtk.CellRendererText(), text=1))
+    tv_res.append_column(Gtk.TreeViewColumn("Wallpaper", Gtk.CellRendererText(), text=2))
+    sw_res = Gtk.ScrolledWindow()
+    sw_res.set_min_content_height(110)
+    sw_res.add(tv_res)
+    tab_presets.pack_start(sw_res, True, True, 0)
+
+    res_edit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    ent_rw = Gtk.Entry()
+    ent_rw.set_text("1920")
+    ent_rw.set_width_chars(6)
+    ent_rh = Gtk.Entry()
+    ent_rh.set_text("1080")
+    ent_rh.set_width_chars(6)
+    ent_rwp = Gtk.Entry()
+    ent_rwp.set_placeholder_text("Wallpaper path...")
+    btn_rbr = Gtk.Button(label="...")
+    btn_radd = Gtk.Button(label="Add")
+    btn_rdel = Gtk.Button(label="Remove")
+
+    def _add_res(*_a: Any) -> None:
+        w, h, wp = ent_rw.get_text().strip(), ent_rh.get_text().strip(), ent_rwp.get_text().strip()
+        if w.isdigit() and h.isdigit() and int(w) > 0 and int(h) > 0 and wp:
+            store_res.append([w, h, wp])
+            ent_rwp.set_text("")
+
+    btn_rbr.connect("clicked", lambda *_a: (p := browse_media(ent_rwp.get_text())) and ent_rwp.set_text(_to_relative(base_dir, p)))
+    btn_radd.connect("clicked", _add_res)
+    btn_rdel.connect("clicked", lambda *_a: (sel := tv_res.get_selection().get_selected())[1] and store_res.remove(sel[1]))
+    res_edit.pack_start(ent_rw, False, False, 0)
+    res_edit.pack_start(make_label("x", "muted"), False, False, 0)
+    res_edit.pack_start(ent_rh, False, False, 0)
+    res_edit.pack_start(ent_rwp, True, True, 0)
+    res_edit.pack_start(btn_rbr, False, False, 0)
+    res_edit.pack_start(btn_radd, False, False, 0)
+    res_edit.pack_start(btn_rdel, False, False, 0)
+    tab_presets.pack_start(res_edit, False, False, 0)
+
+    # ------------------------------------------------------------
+    # TAB 3: FALLBACK & GENERAL
+    # ------------------------------------------------------------
+    tab_fb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    tab_fb.set_border_width(16)
+    notebook.append_page(tab_fb, Gtk.Label(label="Fallback & General"))
+
+    chk_auto_fb = Gtk.CheckButton(label="Automatically switch to fallback wallpaper on open / untrusted Wi-Fi")
+    chk_auto_fb.set_active(bool(current_cfg.get("AutoFallbackOnUntrustedNetwork", True)))
+    tab_fb.pack_start(chk_auto_fb, False, False, 0)
+
+    tab_fb.pack_start(make_label("Fallback wallpaper (system backgrounds or custom):", bold=True), False, False, 0)
+    fb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    cmb_fb = Gtk.ComboBoxText.new_with_entry()
+    sys_bgs = _list_system_backgrounds()
+    cur_fb = str(current_cfg.get("FallbackWallpaper", "") or "").strip()
+    seen_fb: set[str] = set()
+    for bg in sys_bgs:
+        cmb_fb.append_text(bg)
+        seen_fb.add(bg)
+    if cur_fb and cur_fb not in seen_fb:
+        cmb_fb.append_text(cur_fb)
+    if cur_fb:
+        cmb_fb.get_child().set_text(cur_fb)
+    elif sys_bgs:
+        cmb_fb.set_active(0)
+    btn_fb_br = Gtk.Button(label="Browse...")
+    btn_fb_br.connect("clicked", lambda *_a: (p := browse_media(cmb_fb.get_child().get_text())) and cmb_fb.get_child().set_text(p))
+    fb_row.pack_start(cmb_fb, True, True, 0)
+    fb_row.pack_start(btn_fb_br, False, False, 0)
+    tab_fb.pack_start(fb_row, False, False, 0)
+
+    mid_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
+    prev_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    prev_frame.get_style_context().add_class("preview-box")
+    prev_frame.set_size_request(240, 135)
+    img_prev = Gtk.Image()
+    prev_frame.pack_start(img_prev, True, True, 0)
+    mid_row.pack_start(prev_frame, False, False, 0)
+
+    def _update_preview(*_a: Any) -> None:
+        fp = _resolve_display_path(base_dir, cmb_fb.get_child().get_text())
+        if fp and os.path.isfile(fp) and Path(fp).suffix.lower() not in {".mp4", ".mov", ".wmv", ".m4v"}:
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(fp, 236, 131, True)
+                img_prev.set_from_pixbuf(pb)
+                return
+            except Exception:
+                pass
+        img_prev.clear()
+
+    cmb_fb.get_child().connect("changed", _update_preview)
+    _update_preview()
+
+    toggles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    chk_force_fb = Gtk.CheckButton(label="Force fallback wallpaper right now")
+    chk_force_fb.set_active(bool(current_cfg.get("ForceFallbackWallpaper", False)))
+    chk_pause = Gtk.CheckButton(label="Pause auto-switching")
+    chk_pause.set_active(bool(current_cfg.get("PauseAutoSwitching", False)))
+    chk_pause_fs = Gtk.CheckButton(label="Pause video wallpapers on fullscreen apps/games")
+    chk_pause_fs.set_active(bool(current_cfg.get("PauseAnimatedOnFullscreen", True)))
+    chk_tray = Gtk.CheckButton(label="Show top-bar tray icon (restart service to apply)")
+    chk_tray.set_active(bool(current_cfg.get("ShowTrayIcon", True)))
+    deb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    deb_row.pack_start(make_label("Event debounce (ms):"), False, False, 0)
+    spin_deb = Gtk.SpinButton.new_with_range(0, 5000, 50)
+    spin_deb.set_value(max(0, min(5000, int(current_cfg.get("DebounceMs", 150) or 150))))
+    deb_row.pack_start(spin_deb, False, False, 0)
+    for w in (chk_force_fb, chk_pause, chk_pause_fs, chk_tray, deb_row):
+        toggles.pack_start(w, False, False, 0)
+    mid_row.pack_start(toggles, True, True, 0)
+    tab_fb.pack_start(mid_row, False, False, 4)
+
+    tab_fb.pack_start(
+        make_label("Supports images (.png/.jpg/.bmp/.webp/.gif) and videos (.mp4/.mov/.wmv/.m4v via mpvpaper).", "muted"),
+        False, False, 4,
+    )
+
+    # ------------------------------------------------------------
+    # Bottom action bar
+    # ------------------------------------------------------------
+    bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    btn_folder = Gtk.Button(label="Open Folder")
+    btn_log = Gtk.Button(label="Open Log")
+    btn_cancel = Gtk.Button(label="Cancel")
+    btn_save = Gtk.Button(label="Save & Apply")
+    btn_save.get_style_context().add_class("primary")
+
+    def _open_path(target: Path) -> None:
+        if target.exists():
+            subprocess.Popen(["xdg-open", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    btn_folder.connect("clicked", lambda *_a: _open_path(base_dir))
+    btn_log.connect("clicked", lambda *_a: _open_path(base_dir / "WallShift.log"))
+    btn_cancel.connect("clicked", lambda *_a: win.destroy())
+
+    def _on_save(*_a: Any) -> None:
+        _upsert_rule()
+        pref_txt = (cmb_pref.get_active_text() or "").strip()
+        pref_out = "" if pref_txt in ("", "(Auto)") else pref_txt
+        out_cfg = {
+            "AutoFallbackOnUntrustedNetwork": chk_auto_fb.get_active(),
+            "ForceFallbackWallpaper": chk_force_fb.get_active(),
+            "PauseAutoSwitching": chk_pause.get_active(),
+            "PauseAnimatedOnFullscreen": chk_pause_fs.get_active(),
+            "FallbackWallpaper": cmb_fb.get_child().get_text().strip(),
+            "MainWallpaper": ent_main.get_text().strip(),
+            "SecondaryWallpaper": ent_sec.get_text().strip(),
+            "PreferredPrimaryId": pref_out,
+            "KnownSecondaryIds": list(current_cfg.get("KnownSecondaryIds", [])),
+            "TvMonitorRules": [{"ShortId": r[0], "Wallpaper": r[1]} for r in store_rules],
+            "ResolutionRules": [{"Width": int(r[0]), "Height": int(r[1]), "Wallpaper": r[2], "Label": f"{r[0]}x{r[1]}"} for r in store_res],
+            "MainWallpaperPresets": [{"Label": r[0], "Wallpaper": r[1]} for r in store_pre],
+            "DebounceMs": int(spin_deb.get_value()),
+            "ShowTrayIcon": chk_tray.get_active(),
+            "LogMaxBytes": int(current_cfg.get("LogMaxBytes", 1048576) or 1048576),
+        }
+        result_box[0] = out_cfg
+        if on_save is not None:
+            on_save(out_cfg)
+        win.destroy()
+
+    btn_save.connect("clicked", _on_save)
+    bar.pack_start(btn_folder, False, False, 0)
+    bar.pack_start(btn_log, False, False, 0)
+    bar.pack_end(btn_save, False, False, 0)
+    bar.pack_end(btn_cancel, False, False, 0)
+    outer.pack_start(bar, False, False, 2)
+
+    win.connect("destroy", lambda *_a: Gtk.main_quit() if Gtk.main_level() > 0 and on_save is None else None)
+    win.show_all()
+
+    if on_save is None:
+        Gtk.main()
+    return result_box[0]

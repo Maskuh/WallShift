@@ -691,6 +691,63 @@ class WallShiftLinux:
         self.animated = AnimatedHosts(self.logger)
         self.last_sig = ""
         self.last_summary = ""
+        self.last_use_fallback = False
+        self.tray: Any = None
+
+    def get_icon_path(self) -> str:
+        for cand in (
+            self.base_dir / "assets" / "wallshift-logo.png",
+            REPO_ROOT / "assets" / "wallshift-logo.png",
+            self.base_dir / "Photos" / "wallshift-logo.png",
+        ):
+            if cand.is_file():
+                return str(cand)
+        return ""
+
+    def _tray_state(self) -> dict[str, Any]:
+        cfg = load_config(self.config_path, self.logger)
+        mons = get_monitors(self.backend)
+        net = check_network_state()
+        use_fb, _rsn, assigned, fb_static = resolve_assignments(cfg, self.base_dir, mons, net)
+        presets: list[tuple[str, str]] = []
+        for p in cfg.get("MainWallpaperPresets", []):
+            if isinstance(p, dict) and p.get("Label") and p.get("Wallpaper"):
+                presets.append((str(p["Label"]), resolve_asset_path(self.base_dir, str(p["Wallpaper"]))))
+        mon_lines = [f"{m.short_id}={Path(assigned.get(m.connector, fb_static)).name}" for m in mons]
+        return {
+            "use_fallback": use_fb,
+            "force_fallback": bool(cfg.get("ForceFallbackWallpaper", False)),
+            "paused": bool(cfg.get("PauseAutoSwitching", False)),
+            "monitors": mon_lines,
+            "presets": presets,
+            "photos_dir": str(self.base_dir / "Photos"),
+            "current_main": resolve_asset_path(self.base_dir, str(cfg.get("MainWallpaper", ""))),
+        }
+
+    def open_settings(self, standalone: bool = False) -> None:
+        sys.path.insert(0, str(SCRIPT_DIR))
+        from settings_ui import open_settings_dialog
+        cfg = load_config(self.config_path, self.logger)
+        mons = get_monitors(self.backend)
+        detected = list(dict.fromkeys(m.short_id for m in mons if m.short_id))
+
+        def _on_save(updated: dict[str, Any]) -> None:
+            save_config(self.config_path, updated)
+            self.logger.write("Settings saved from UI.")
+            self.apply(reason="Settings UI saved", force=True, daemon_mode=not standalone)
+            if self.tray is not None:
+                self.tray.rebuild_menu()
+
+        open_settings_dialog(
+            base_dir=self.base_dir,
+            current_cfg=cfg,
+            detected_monitors=detected,
+            icon_path=self.get_icon_path(),
+            on_save=None if standalone else _on_save,
+        )
+        if standalone:
+            # open_settings_dialog returns the new config dict in standalone mode
+            pass
 
     def apply(self, reason: str = "Manual", force: bool = False, daemon_mode: bool = False) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -754,6 +811,12 @@ class WallShiftLinux:
 
         self.last_sig = sig
         self.last_summary = summary
+        self.last_use_fallback = use_fb
+        if self.tray is not None:
+            try:
+                self.tray.rebuild_menu()
+            except Exception:
+                pass
         return {"applied": True, "summary": summary, "use_fallback": use_fb, "elapsed_ms": ms}
 
     def run_daemon(self) -> int:
@@ -823,8 +886,18 @@ class WallShiftLinux:
         except Exception as exc:
             self.logger.write(f"WARNING: Config file watch unavailable: {exc}")
 
+        use_gtk = False
+
         def _stop(*_a: Any) -> None:
             self.animated.stop_all()
+            if use_gtk:
+                try:
+                    from gi.repository import Gtk
+                    if Gtk.main_level() > 0:
+                        Gtk.main_quit()
+                        return
+                except Exception:
+                    pass
             loop.quit()
 
         signal.signal(signal.SIGTERM, _stop)
@@ -832,8 +905,67 @@ class WallShiftLinux:
 
         self.logger.write(f"WallShift Linux daemon started (backend={self.backend}, debounce={debounce_ms} ms).")
         self.apply(reason="Startup", force=True, daemon_mode=True)
+
+        # Optional top-bar system tray icon (AyatanaAppIndicator3 / AppIndicator3)
+        if bool(cfg.get("ShowTrayIcon", True)) and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            try:
+                sys.path.insert(0, str(SCRIPT_DIR))
+                from tray import WallShiftTray
+
+                def _toggle_fb() -> None:
+                    c = load_config(self.config_path, self.logger)
+                    c["ForceFallbackWallpaper"] = not bool(c.get("ForceFallbackWallpaper", False))
+                    save_config(self.config_path, c)
+                    self.apply(reason="Tray fallback toggled", force=True, daemon_mode=True)
+
+                def _toggle_pause() -> None:
+                    c = load_config(self.config_path, self.logger)
+                    c["PauseAutoSwitching"] = not bool(c.get("PauseAutoSwitching", False))
+                    save_config(self.config_path, c)
+                    if not c["PauseAutoSwitching"]:
+                        self.apply(reason="Auto-switching resumed", force=True, daemon_mode=True)
+                    elif self.tray is not None:
+                        self.tray.rebuild_menu()
+
+                def _set_main(path_str: str) -> None:
+                    if not os.path.isfile(path_str):
+                        return
+                    try:
+                        saved = str(Path(path_str).resolve().relative_to(self.base_dir.resolve()))
+                    except Exception:
+                        saved = path_str
+                    c = load_config(self.config_path, self.logger)
+                    c["MainWallpaper"] = saved
+                    save_config(self.config_path, c)
+                    self.logger.write(f"Main monitor wallpaper set from tray menu: {saved}")
+                    self.apply(reason="Main wallpaper changed from tray", force=True, daemon_mode=True)
+
+                self.tray = WallShiftTray(
+                    icon_path=self.get_icon_path(),
+                    get_state=self._tray_state,
+                    on_open_settings=lambda: self.open_settings(standalone=False),
+                    on_refresh=lambda: self.apply(reason="Manual tray refresh", force=True, daemon_mode=True),
+                    on_toggle_fallback=_toggle_fb,
+                    on_toggle_pause=_toggle_pause,
+                    on_select_main=_set_main,
+                    on_quit=_stop,
+                )
+                if self.tray.available:
+                    use_gtk = True
+                    self.logger.write("Top-bar tray icon active.")
+                else:
+                    self.tray = None
+                    self.logger.write("NOTE: Install gir1.2-ayatanaappindicator3-0.1 for top-bar tray icon.")
+            except Exception as exc:
+                self.tray = None
+                self.logger.write(f"NOTE: Tray icon unavailable ({exc}).")
+
         try:
-            loop.run()
+            if use_gtk:
+                from gi.repository import Gtk
+                Gtk.main()
+            else:
+                loop.run()
         finally:
             self.animated.stop_all()
             for bus, sid in subs:
@@ -849,6 +981,7 @@ class WallShiftLinux:
 def main() -> int:
     parser = argparse.ArgumentParser(description="WallShift for Linux")
     parser.add_argument("--config", type=str, default="", help="Path to wallshift-config.json")
+    parser.add_argument("--settings", action="store_true", help="Open dark GTK Settings UI")
     parser.add_argument("--apply-once", action="store_true", help="Apply wallpapers once and exit")
     parser.add_argument("--force", action="store_true", help="Force re-apply even if unchanged")
     parser.add_argument("--reason", type=str, default="Manual", help="Reason label for log entry")
@@ -901,6 +1034,24 @@ def main() -> int:
             "monitors": [dataclasses.asdict(m) for m in mons],
             "assignments": assigned,
         }, indent=2))
+        return 0
+
+    if args.settings:
+        sys.path.insert(0, str(SCRIPT_DIR))
+        from settings_ui import open_settings_dialog
+        cfg = load_config(config_path, ws.logger)
+        mons = get_monitors(ws.backend)
+        detected = list(dict.fromkeys(m.short_id for m in mons if m.short_id))
+        updated = open_settings_dialog(
+            base_dir=base_dir,
+            current_cfg=cfg,
+            detected_monitors=detected,
+            icon_path=ws.get_icon_path(),
+            on_save=None,
+        )
+        if updated is not None:
+            save_config(config_path, updated)
+            ws.apply(reason="Settings UI saved", force=True, daemon_mode=False)
         return 0
 
     if args.apply_once:
