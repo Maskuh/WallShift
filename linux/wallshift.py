@@ -638,7 +638,11 @@ def _apply_sway(monitors: list[Monitor], assignments: dict[str, str]) -> None:
     for m in monitors:
         wp = assignments.get(m.connector)
         if wp and os.path.isfile(wp):
-            subprocess.run(["swaymsg", "output", m.connector, "bg", wp, "fill"], check=False)
+            # swaymsg joins argv with spaces without quoting, so explicitly quote paths
+            # containing '&', spaces, or special characters for Sway's command parser.
+            safe_wp = wp.replace("\\", "\\\\").replace('"', '\\"')
+            safe_conn = m.connector.replace("\\", "\\\\").replace('"', '\\"')
+            subprocess.run(["swaymsg", f'output "{safe_conn}" bg "{safe_wp}" fill'], check=False)
 
 
 def _apply_hyprland(monitors: list[Monitor], assignments: dict[str, str]) -> None:
