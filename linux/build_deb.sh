@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 VERSION="${1:-2.0.0}"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,14 +20,20 @@ mkdir -p \
     "${PKG_ROOT}/usr/lib/wallshift" \
     "${PKG_ROOT}/usr/bin" \
     "${PKG_ROOT}/usr/share/wallshift/assets" \
+    "${PKG_ROOT}/usr/share/gnome-shell/extensions/wallshift-video@wallshift" \
     "${PKG_ROOT}/usr/share/applications" \
     "${PKG_ROOT}/usr/share/icons/hicolor/256x256/apps" \
     "${PKG_ROOT}/usr/lib/systemd/user"
 
 # Application modules
 install -m 755 "${SRC_DIR}/wallshift.py" "${PKG_ROOT}/usr/lib/wallshift/wallshift.py"
+install -m 755 "${SRC_DIR}/video_player.py" "${PKG_ROOT}/usr/lib/wallshift/video_player.py"
 install -m 644 "${SRC_DIR}/settings_ui.py" "${PKG_ROOT}/usr/lib/wallshift/settings_ui.py"
 install -m 644 "${SRC_DIR}/tray.py" "${PKG_ROOT}/usr/lib/wallshift/tray.py"
+
+# Companion GNOME Shell 46-50 extension for native video wallpapers on GNOME Wayland
+install -m 644 "${SRC_DIR}/gnome-extension/wallshift-video@wallshift/metadata.json" "${PKG_ROOT}/usr/share/gnome-shell/extensions/wallshift-video@wallshift/metadata.json"
+install -m 644 "${SRC_DIR}/gnome-extension/wallshift-video@wallshift/extension.js" "${PKG_ROOT}/usr/share/gnome-shell/extensions/wallshift-video@wallshift/extension.js"
 
 # Assets & starter config
 install -m 644 "${REPO_ROOT}/assets/animated-placeholder.png" "${PKG_ROOT}/usr/share/wallshift/assets/animated-placeholder.png"
@@ -80,7 +87,8 @@ Priority: optional
 Architecture: all
 Maintainer: Maskuh <noreply@github.com>
 Depends: python3 (>= 3.10), python3-gi, python3-pil, gir1.2-gtk-3.0, network-manager
-Recommends: gir1.2-ayatanaappindicator3-0.1, mpvpaper, swaybg
+Recommends: gir1.2-ayatanaappindicator3-0.1, gir1.2-gtk-4.0, gir1.2-gstreamer-1.0, gstreamer1.0-gtk4, gstreamer1.0-libav, gstreamer1.0-plugins-bad, swaybg
+Suggests: mpvpaper
 Description: Lightweight event-driven per-monitor wallpaper switcher
  WallShift manages per-monitor wallpapers, resolution rules, quick presets,
  optional untrusted-network fallback, and optional animated wallpapers across

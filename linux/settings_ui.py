@@ -232,9 +232,21 @@ def open_settings_dialog(
         box.pack_start(im, True, True, 0)
         return box, im
 
+    def _find_placeholder() -> str:
+        for cand in (
+            base_dir / "assets" / "animated-placeholder.png",
+            Path("/usr/share/wallshift/assets/animated-placeholder.png"),
+            Path(__file__).resolve().parent.parent / "assets" / "animated-placeholder.png",
+        ):
+            if cand.is_file():
+                return str(cand)
+        return ""
+
     def set_thumb(img_widget: Gtk.Image, raw_val: str, w: int = 92, h: int = 50) -> None:
         fp = _resolve_display_path(base_dir, raw_val)
-        if fp and os.path.isfile(fp) and Path(fp).suffix.lower() not in {".mp4", ".mov", ".wmv", ".m4v"}:
+        if fp and os.path.isfile(fp):
+            if Path(fp).suffix.lower() in {".mp4", ".mov", ".wmv", ".m4v", ".gif"}:
+                fp = _find_placeholder() or fp
             try:
                 pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(fp, w, h, True)
                 img_widget.set_from_pixbuf(pb)

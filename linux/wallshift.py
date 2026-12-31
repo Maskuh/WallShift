@@ -580,19 +580,73 @@ def resolve_assignments(
 # Wallpaper Backends + Optional Animated Video Host (mpvpaper)
 # ------------------------------------------------------------
 
+def _is_gnome_video_ext_active() -> bool:
+    try:
+        from gi.repository import Gio
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        res = bus.call_sync(
+            "org.wallshift.Video",
+            "/org/wallshift/Video",
+            "org.wallshift.Video",
+            "Ping",
+            None,
+            None,
+            Gio.DBusCallFlags.NONE,
+            1000,
+            None,
+        )
+        return res.unpack()[0] == "ok"
+    except Exception:
+        return False
+
+
+def _get_gnome_fullscreen_monitor_indices() -> set[int]:
+    try:
+        from gi.repository import Gio
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        res = bus.call_sync(
+            "org.wallshift.Video",
+            "/org/wallshift/Video",
+            "org.wallshift.Video",
+            "GetFullscreenConnectors",
+            None,
+            None,
+            Gio.DBusCallFlags.NONE,
+            1000,
+            None,
+        )
+        return {int(i) for i in res.unpack()[0]}
+    except Exception:
+        return set()
+
+
+def _has_gtk4_gstreamer_video() -> bool:
+    try:
+        res = subprocess.run(
+            ["gst-inspect-1.0", "gtk4paintablesink"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
 class AnimatedHosts:
     def __init__(self, logger: Logger):
         self.logger = logger
         self.procs: dict[str, tuple[str, subprocess.Popen[bytes]]] = {}
         self.paused: set[str] = set()
         self.has_mpvpaper = bool(shutil.which("mpvpaper"))
+        self.video_helper = SCRIPT_DIR / "video_player.py"
 
     def stop(self, connector: str) -> None:
         self.paused.discard(connector)
         entry = self.procs.pop(connector, None)
         if not entry:
             return
-        _path, proc = entry
+        _sig, proc = entry
         try:
             if proc.poll() is None:
                 try:
@@ -611,11 +665,63 @@ class AnimatedHosts:
         for conn in list(self.procs.keys()):
             self.stop(conn)
 
-    def set_video(self, connector: str, path: str) -> bool:
+    def set_video(self, connector: str, path: str, monitor: Monitor | None = None, backend: str = "sway") -> bool:
+        if backend == "gnome":
+            if not self.video_helper.is_file():
+                self.logger.write("WARNING: Animated video helper video_player.py not found; showing placeholder image.")
+                return False
+            if not _is_gnome_video_ext_active():
+                self.logger.write(
+                    "WARNING: GNOME extension 'wallshift-video@wallshift' is not active (enable it and log out/in); "
+                    f"showing placeholder for {Path(path).name}."
+                )
+                return False
+            if not _has_gtk4_gstreamer_video():
+                self.logger.write(
+                    "WARNING: Missing GStreamer GTK4 sink (install gstreamer1.0-gtk4 gstreamer1.0-libav "
+                    f"gstreamer1.0-plugins-bad); showing placeholder for {Path(path).name}."
+                )
+                return False
+            mx = monitor.x if monitor else 0
+            my = monitor.y if monitor else 0
+            mw = monitor.width if monitor else 1280
+            mh = monitor.height if monitor else 720
+            sig = f"gnome|{path}|{mx},{my},{mw}x{mh}"
+            ex = self.procs.get(connector)
+            if ex and ex[0] == sig and ex[1].poll() is None:
+                return True
+            self.stop(connector)
+            try:
+                proc = subprocess.Popen(
+                    [
+                        sys.executable,
+                        str(self.video_helper),
+                        "--connector", connector,
+                        "--x", str(mx),
+                        "--y", str(my),
+                        "--width", str(mw),
+                        "--height", str(mh),
+                        "--path", path,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                self.procs[connector] = (sig, proc)
+                self.paused.discard(connector)
+                return True
+            except Exception as exc:
+                self.logger.write(f"ERROR launching GTK4 video helper for {connector}: {exc}")
+                return False
+
         if not self.has_mpvpaper:
+            self.logger.write(
+                f"WARNING: mpvpaper is not installed; showing placeholder image for {Path(path).name} on {connector}."
+            )
             return False
+        sig = f"mpv|{path}"
         ex = self.procs.get(connector)
-        if ex and ex[0] == path and ex[1].poll() is None:
+        if ex and ex[0] == sig and ex[1].poll() is None:
             return True
         self.stop(connector)
         try:
@@ -624,7 +730,7 @@ class AnimatedHosts:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            self.procs[connector] = (path, proc)
+            self.procs[connector] = (sig, proc)
             self.paused.discard(connector)
             return True
         except Exception as exc:
@@ -632,6 +738,15 @@ class AnimatedHosts:
             return False
 
     def _is_fullscreen_on_output(self, backend: str, connector: str) -> bool:
+        if backend == "gnome":
+            fs_indices = _get_gnome_fullscreen_monitor_indices()
+            if not fs_indices:
+                return False
+            mons = get_monitors("gnome")
+            for idx, m in enumerate(mons):
+                if m.connector == connector and idx in fs_indices:
+                    return True
+            return False
         if backend == "sway":
             tree = _run_json(["swaymsg", "-t", "get_tree"])
             if not isinstance(tree, dict):
@@ -838,14 +953,23 @@ def _detect_icon_schema() -> tuple[str, list[str]] | None:
     return None
 
 
+def _icons_state_file() -> Path:
+    cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "wallshift"
+    return cache_dir / "desktop_icons_state.json"
+
+
+def _get_gsetting(schema: str, key: str) -> str:
+    res = subprocess.run(["gsettings", "get", schema, key], capture_output=True, text=True, timeout=2)
+    return res.stdout.strip().lower()
+
+
 def are_desktop_icons_visible() -> bool:
     info = _detect_icon_schema()
     if not info:
         return True
     schema, keys = info
     try:
-        res = subprocess.run(["gsettings", "get", schema, keys[0]], capture_output=True, text=True, timeout=2)
-        return res.stdout.strip().lower() != "false"
+        return any(_get_gsetting(schema, k) != "false" for k in keys)
     except Exception:
         return True
 
@@ -855,16 +979,96 @@ def toggle_desktop_icons() -> bool:
     if not info:
         return False
     schema, keys = info
-    target = "false" if are_desktop_icons_visible() else "true"
-    for k in keys:
+    state_file = _icons_state_file()
+    if are_desktop_icons_visible():
+        prev: dict[str, str] = {}
+        for k in keys:
+            try:
+                val = _get_gsetting(schema, k)
+                prev[k] = "false" if val == "false" else "true"
+            except Exception:
+                prev[k] = "true"
         try:
-            subprocess.run(["gsettings", "set", schema, k, target], check=False, timeout=2)
+            state_file.parent.mkdir(parents=True, exist_ok=True)
+            state_file.write_text(json.dumps({"schema": schema, "values": prev}), encoding="utf-8")
         except Exception:
             pass
+        for k in keys:
+            try:
+                subprocess.run(["gsettings", "set", schema, k, "false"], check=False, timeout=2)
+            except Exception:
+                pass
+    else:
+        saved: dict[str, str] = {}
+        if state_file.is_file():
+            try:
+                raw = json.loads(state_file.read_text(encoding="utf-8"))
+                if raw.get("schema") == schema and isinstance(raw.get("values"), dict):
+                    saved = {str(k): ("true" if str(v).lower() == "true" else "false") for k, v in raw["values"].items()}
+            except Exception:
+                saved = {}
+        restore_any = any(v == "true" for v in saved.values())
+        for k in keys:
+            val = saved.get(k, "true") if restore_any else "true"
+            try:
+                subprocess.run(["gsettings", "set", schema, k, val], check=False, timeout=2)
+            except Exception:
+                pass
     return True
 
 
-def show_identify_overlays(monitors: list[Monitor], duration_ms: int = 2200, use_main_loop: bool = True) -> None:
+def _match_gdk_monitor_index(disp: Any, m: Monitor, fallback_idx: int, used: set[int]) -> int | None:
+    n = disp.get_n_monitors()
+    if n <= 0:
+        return None
+    # Exact logical geometry match first (handles Wayland multi-monitor ordering cleanly)
+    for i in range(n):
+        if i in used:
+            continue
+        geo = disp.get_monitor(i).get_geometry()
+        if geo.x == m.x and geo.y == m.y and geo.width == m.width and geo.height == m.height:
+            return i
+    # Origin match fallback (covers minor DPI/rounding differences)
+    for i in range(n):
+        if i in used:
+            continue
+        geo = disp.get_monitor(i).get_geometry()
+        if geo.x == m.x and geo.y == m.y:
+            return i
+    if 0 <= fallback_idx < n and fallback_idx not in used:
+        return fallback_idx
+    for i in range(n):
+        if i not in used:
+            return i
+    return None
+
+
+def _build_dimmed_pixbuf(wp_path: str, width: int, height: int) -> Any:
+    if not wp_path or not os.path.isfile(wp_path) or is_animated(wp_path):
+        return None
+    try:
+        from PIL import Image, ImageOps
+        from gi.repository import GdkPixbuf, GLib
+
+        tw, th = max(1, int(width)), max(1, int(height))
+        with Image.open(wp_path) as src:
+            fitted = ImageOps.fit(src.convert("RGB"), (tw, th), method=Image.Resampling.BILINEAR)
+        tint = Image.new("RGB", (tw, th), (18, 20, 26))
+        dimmed = Image.blend(fitted, tint, 0.52)
+        raw = GLib.Bytes.new(dimmed.tobytes())
+        return GdkPixbuf.Pixbuf.new_from_bytes(
+            raw, GdkPixbuf.Colorspace.RGB, False, 8, tw, th, tw * 3
+        )
+    except Exception:
+        return None
+
+
+def show_identify_overlays(
+    monitors: list[Monitor],
+    duration_ms: int = 2200,
+    use_main_loop: bool = True,
+    wallpapers: dict[str, str] | None = None,
+) -> None:
     if not monitors or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return
     try:
@@ -873,42 +1077,37 @@ def show_identify_overlays(monitors: list[Monitor], duration_ms: int = 2200, use
         gi.require_version("Gdk", "3.0")
         from gi.repository import Gdk, GLib, Gtk
 
+        screen = Gdk.Screen.get_default()
+        disp = Gdk.Display.get_default()
+        is_wayland = disp is not None and "wayland" in type(disp).__name__.lower()
+
         css = Gtk.CssProvider()
         css.load_from_data(
-            b"window.ws-id { background-color: rgba(18, 20, 26, 0.92); border: 2px solid #6366f1; border-radius: 12px; }"
-            b"label.ws-id-num { color: #818cf8; font-size: 32px; font-weight: 800; }"
-            b"label.ws-id-text { color: #f8fafc; font-size: 16px; font-weight: 700; }"
-            b"label.ws-id-sub { color: #94a3b8; font-size: 12px; }"
+            b"window.ws-id { background-color: rgba(18, 20, 26, 0.94); border: 2px solid #6366f1; border-radius: 12px; }"
+            b"window.ws-id-fs { background-color: #12141a; }"
+            b"box.ws-id-card { background-color: #1a1d26; border: 2px solid #6366f1; border-radius: 16px; }"
+            b"label.ws-id-num { color: #818cf8; font-size: 48px; font-weight: 800; }"
+            b"label.ws-id-text { color: #f8fafc; font-size: 24px; font-weight: 700; }"
+            b"label.ws-id-sub { color: #94a3b8; font-size: 14px; }"
+            b"label.ws-id-hint { color: #64748b; font-size: 12px; }"
         )
-        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Gtk.StyleContext.add_provider_for_screen(screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         wins: list[Gtk.Window] = []
-        for idx, m in enumerate(monitors, start=1):
-            w = Gtk.Window(type=Gtk.WindowType.POPUP)
-            w.get_style_context().add_class("ws-id")
-            w.set_decorated(False)
-            w.set_keep_above(True)
-            w.set_skip_taskbar_hint(True)
-            w.set_accept_focus(False)
-            w.set_app_paintable(True)
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            box.set_border_width(14)
-            lbl_num = Gtk.Label(label=str(idx))
-            lbl_num.get_style_context().add_class("ws-id-num")
-            lbl_id = Gtk.Label(label=m.short_id)
-            lbl_id.get_style_context().add_class("ws-id-text")
-            prim = " · Primary" if m.is_primary else ""
-            lbl_sub = Gtk.Label(label=f"{m.phys_width}x{m.phys_height}{prim}")
-            lbl_sub.get_style_context().add_class("ws-id-sub")
-            box.pack_start(lbl_num, False, False, 0)
-            box.pack_start(lbl_id, False, False, 0)
-            box.pack_start(lbl_sub, False, False, 0)
-            w.add(box)
-            w.move(m.x + 28, m.y + 42)
-            w.show_all()
-            wins.append(w)
+        used_gdk: set[int] = set()
+        closed = [False]
+        timer_id: list[int | None] = [None]
 
         def _close() -> bool:
+            if closed[0]:
+                return False
+            closed[0] = True
+            if timer_id[0] is not None:
+                try:
+                    GLib.source_remove(timer_id[0])
+                except Exception:
+                    pass
+                timer_id[0] = None
             for win in wins:
                 try:
                     win.destroy()
@@ -918,7 +1117,93 @@ def show_identify_overlays(monitors: list[Monitor], duration_ms: int = 2200, use
                 Gtk.main_quit()
             return False
 
-        GLib.timeout_add(duration_ms, _close)
+        def _on_key(_w: Any, ev: Any) -> bool:
+            if ev.keyval in (Gdk.KEY_Escape, Gdk.KEY_Return, Gdk.KEY_space):
+                _close()
+                return True
+            return False
+
+        for idx, m in enumerate(monitors, start=1):
+            prim = " · Primary" if m.is_primary else ""
+            if is_wayland:
+                # Wayland does not allow unparented xdg_popup positioning;
+                # TOPLEVEL + fullscreen_on_monitor targets each exact output natively.
+                gdk_idx = _match_gdk_monitor_index(disp, m, idx - 1, used_gdk)
+                if gdk_idx is None:
+                    continue
+                used_gdk.add(gdk_idx)
+                w = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+                w.get_style_context().add_class("ws-id-fs")
+                w.set_decorated(False)
+                w.set_keep_above(True)
+                w.set_skip_taskbar_hint(True)
+                w.set_skip_pager_hint(True)
+                w.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.KEY_PRESS_MASK)
+                w.connect("button-press-event", lambda *_a: (_close(), True)[1])
+                w.connect("key-press-event", _on_key)
+
+                grid = Gtk.Grid()
+                grid.set_halign(Gtk.Align.CENTER)
+                grid.set_valign(Gtk.Align.CENTER)
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                card.get_style_context().add_class("ws-id-card")
+                card.set_border_width(28)
+                card.set_size_request(280, -1)
+                lbl_num = Gtk.Label(label=str(idx))
+                lbl_num.get_style_context().add_class("ws-id-num")
+                lbl_id = Gtk.Label(label=m.short_id)
+                lbl_id.get_style_context().add_class("ws-id-text")
+                lbl_sub = Gtk.Label(label=f"{m.phys_width}x{m.phys_height}{prim}")
+                lbl_sub.get_style_context().add_class("ws-id-sub")
+                lbl_hint = Gtk.Label(label="Click or press Esc to close")
+                lbl_hint.get_style_context().add_class("ws-id-hint")
+                card.pack_start(lbl_num, False, False, 0)
+                card.pack_start(lbl_id, False, False, 0)
+                card.pack_start(lbl_sub, False, False, 0)
+                card.pack_start(lbl_hint, False, False, 6)
+                grid.add(card)
+
+                wp_path = (wallpapers or {}).get(m.connector, "")
+                geo = disp.get_monitor(gdk_idx).get_geometry()
+                pb = _build_dimmed_pixbuf(wp_path, geo.width, geo.height)
+                if pb is not None:
+                    overlay = Gtk.Overlay()
+                    bg_img = Gtk.Image.new_from_pixbuf(pb)
+                    overlay.add(bg_img)
+                    overlay.add_overlay(grid)
+                    w.add(overlay)
+                else:
+                    w.add(grid)
+                w.fullscreen_on_monitor(screen, gdk_idx)
+                w.show_all()
+                wins.append(w)
+            else:
+                w = Gtk.Window(type=Gtk.WindowType.POPUP)
+                w.get_style_context().add_class("ws-id")
+                w.set_decorated(False)
+                w.set_keep_above(True)
+                w.set_skip_taskbar_hint(True)
+                w.set_accept_focus(False)
+                w.set_app_paintable(True)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                box.set_border_width(14)
+                lbl_num = Gtk.Label(label=str(idx))
+                lbl_num.get_style_context().add_class("ws-id-num")
+                lbl_id = Gtk.Label(label=m.short_id)
+                lbl_id.get_style_context().add_class("ws-id-text")
+                lbl_sub = Gtk.Label(label=f"{m.phys_width}x{m.phys_height}{prim}")
+                lbl_sub.get_style_context().add_class("ws-id-sub")
+                box.pack_start(lbl_num, False, False, 0)
+                box.pack_start(lbl_id, False, False, 0)
+                box.pack_start(lbl_sub, False, False, 0)
+                w.add(box)
+                w.move(m.x + 28, m.y + 42)
+                w.show_all()
+                wins.append(w)
+
+        if not wins:
+            return
+        timer_id[0] = GLib.timeout_add(duration_ms, _close)
         if use_main_loop:
             Gtk.main()
     except Exception:
@@ -993,6 +1278,18 @@ class WallShiftLinux:
                 entries.append((m.short_id, f"{m.short_id} ({m.phys_width}x{m.phys_height}{prim})"))
         return entries
 
+    def identify_monitors(self, use_main_loop: bool = False) -> None:
+        cfg = load_config(self.config_path, self.logger)
+        mons = get_monitors(self.backend)
+        net = check_network_state()
+        use_fb, _rsn, raw_assigned, fb_static = resolve_assignments(cfg, self.base_dir, mons, net)
+        anim_backdrop = find_animated_backdrop(self.base_dir, fb_static)
+        bg_map: dict[str, str] = {}
+        for m in mons:
+            target = raw_assigned.get(m.connector, fb_static)
+            bg_map[m.connector] = anim_backdrop if (not use_fb and is_animated(target)) else target
+        show_identify_overlays(mons, use_main_loop=use_main_loop, wallpapers=bg_map)
+
     def open_settings(self, standalone: bool = False) -> None:
         sys.path.insert(0, str(SCRIPT_DIR))
         from settings_ui import open_settings_dialog
@@ -1012,7 +1309,7 @@ class WallShiftLinux:
             detected_monitors=detected,
             icon_path=self.get_icon_path(),
             on_save=None if standalone else _on_save,
-            on_identify=lambda: show_identify_overlays(get_monitors(self.backend), use_main_loop=False),
+            on_identify=lambda: self.identify_monitors(use_main_loop=False),
         )
 
     def apply(self, reason: str = "Manual", force: bool = False, daemon_mode: bool = False) -> dict[str, Any]:
@@ -1034,7 +1331,7 @@ class WallShiftLinux:
         for m in monitors:
             target = raw_assignments.get(m.connector, fb_static)
             if not use_fb and is_animated(target):
-                if daemon_mode and self.animated.set_video(m.connector, target):
+                if daemon_mode and self.animated.set_video(m.connector, target, monitor=m, backend=self.backend):
                     active_animated[m.connector] = target
                 static_assignments[m.connector] = anim_backdrop
             else:
@@ -1262,7 +1559,7 @@ class WallShiftLinux:
                     on_toggle_fallback=_toggle_fb,
                     on_toggle_pause=_toggle_pause,
                     on_toggle_icons=_toggle_icons,
-                    on_identify=lambda: show_identify_overlays(get_monitors(self.backend), use_main_loop=False),
+                    on_identify=lambda: self.identify_monitors(use_main_loop=False),
                     on_select_main=_set_main,
                     on_quit=_stop,
                 )
@@ -1372,7 +1669,7 @@ def main() -> int:
         return 0
 
     if args.identify:
-        show_identify_overlays(get_monitors(ws.backend), use_main_loop=True)
+        ws.identify_monitors(use_main_loop=True)
         return 0
 
     if args.toggle_icons:
@@ -1391,7 +1688,7 @@ def main() -> int:
             detected_monitors=detected,
             icon_path=ws.get_icon_path(),
             on_save=None,
-            on_identify=lambda: show_identify_overlays(get_monitors(ws.backend), use_main_loop=False),
+            on_identify=lambda: ws.identify_monitors(use_main_loop=False),
         )
         if updated is not None:
             save_config(config_path, updated)

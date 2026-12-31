@@ -1,0 +1,8 @@
+{
+    "uuid": "wallshift-video@wallshift",
+    "name": "WallShift Video Wallpaper",
+    "description": "Pins WallShift GTK4 video wallpaper windows to the desktop background layer behind windows and icons on GNOME Wayland.",
+    "shell-version": ["46", "47", "48", "49", "50"],
+    "version": 1,
+    "url": "https://github.com/Maskuh/WallShift"
+}
