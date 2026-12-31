@@ -583,16 +583,23 @@ class AnimatedHosts:
     def __init__(self, logger: Logger):
         self.logger = logger
         self.procs: dict[str, tuple[str, subprocess.Popen[bytes]]] = {}
+        self.paused: set[str] = set()
         self.has_mpvpaper = bool(shutil.which("mpvpaper"))
 
     def stop(self, connector: str) -> None:
+        self.paused.discard(connector)
         entry = self.procs.pop(connector, None)
         if not entry:
             return
         _path, proc = entry
         try:
-            proc.terminate()
-            proc.wait(timeout=1.5)
+            if proc.poll() is None:
+                try:
+                    os.kill(proc.pid, signal.SIGCONT)
+                except Exception:
+                    pass
+                proc.terminate()
+                proc.wait(timeout=1.5)
         except Exception:
             try:
                 proc.kill()
@@ -617,10 +624,72 @@ class AnimatedHosts:
                 stderr=subprocess.DEVNULL,
             )
             self.procs[connector] = (path, proc)
+            self.paused.discard(connector)
             return True
         except Exception as exc:
             self.logger.write(f"ERROR launching mpvpaper for {connector}: {exc}")
             return False
+
+    def _is_fullscreen_on_output(self, backend: str, connector: str) -> bool:
+        if backend == "sway":
+            tree = _run_json(["swaymsg", "-t", "get_tree"])
+            if not isinstance(tree, dict):
+                return False
+
+            def _walk_output(node: dict[str, Any], in_target: bool) -> bool:
+                cur_target = in_target or (node.get("type") == "output" and node.get("name") == connector)
+                if cur_target and int(node.get("fullscreen_mode", 0) or 0) == 1:
+                    return True
+                for child in node.get("nodes", []) + node.get("floating_nodes", []):
+                    if isinstance(child, dict) and _walk_output(child, cur_target):
+                        return True
+                return False
+
+            return _walk_output(tree, False)
+        if backend == "hyprland":
+            win = _run_json(["hyprctl", "activewindow", "-j"])
+            if isinstance(win, dict) and win.get("fullscreen"):
+                mon = _run_json(["hyprctl", "monitors", "-j"])
+                if isinstance(mon, list):
+                    for m in mon:
+                        if m.get("name") == connector and m.get("focused"):
+                            return True
+            return False
+        if shutil.which("xprop") and os.environ.get("DISPLAY"):
+            try:
+                active = subprocess.run(
+                    ["xprop", "-root", "_NET_ACTIVE_WINDOW"],
+                    capture_output=True, text=True, timeout=2,
+                )
+                parts = active.stdout.strip().split()
+                if parts and parts[-1].startswith("0x") and parts[-1] != "0x0":
+                    state = subprocess.run(
+                        ["xprop", "-id", parts[-1], "_NET_WM_STATE"],
+                        capture_output=True, text=True, timeout=2,
+                    )
+                    return "_NET_WM_STATE_FULLSCREEN" in state.stdout
+            except Exception:
+                return False
+        return False
+
+    def update_fullscreen_pause(self, backend: str, pause_enabled: bool) -> None:
+        if not self.procs:
+            return
+        for conn, (_path, proc) in list(self.procs.items()):
+            if proc.poll() is not None:
+                self.procs.pop(conn, None)
+                self.paused.discard(conn)
+                continue
+            should_pause = pause_enabled and self._is_fullscreen_on_output(backend, conn)
+            try:
+                if should_pause and conn not in self.paused:
+                    os.kill(proc.pid, signal.SIGSTOP)
+                    self.paused.add(conn)
+                elif not should_pause and conn in self.paused:
+                    os.kill(proc.pid, signal.SIGCONT)
+                    self.paused.discard(conn)
+            except Exception:
+                pass
 
 
 def _set_gnome_uri(uri: str, options: str) -> None:
@@ -740,6 +809,122 @@ def _apply_x11(monitors: list[Monitor], assignments: dict[str, str]) -> None:
 
 
 # ------------------------------------------------------------
+# Desktop Icon Toggle (GNOME DING / Nemo / Legacy)
+# ------------------------------------------------------------
+
+def _detect_icon_schema() -> tuple[str, list[str]] | None:
+    if not shutil.which("gsettings"):
+        return None
+    try:
+        res = subprocess.run(["gsettings", "list-schemas"], capture_output=True, text=True, timeout=3)
+        schemas = set(res.stdout.splitlines())
+    except Exception:
+        return None
+    if "org.gnome.shell.extensions.ding" in schemas:
+        return ("org.gnome.shell.extensions.ding", ["show-home", "show-volumes", "show-trash"])
+    if "org.nemo.desktop" in schemas:
+        return ("org.nemo.desktop", ["show-desktop-icons"])
+    if "org.gnome.desktop.background" in schemas:
+        try:
+            keys = subprocess.run(
+                ["gsettings", "list-keys", "org.gnome.desktop.background"],
+                capture_output=True, text=True, timeout=2,
+            ).stdout.splitlines()
+            if "show-desktop-icons" in keys:
+                return ("org.gnome.desktop.background", ["show-desktop-icons"])
+        except Exception:
+            pass
+    return None
+
+
+def are_desktop_icons_visible() -> bool:
+    info = _detect_icon_schema()
+    if not info:
+        return True
+    schema, keys = info
+    try:
+        res = subprocess.run(["gsettings", "get", schema, keys[0]], capture_output=True, text=True, timeout=2)
+        return res.stdout.strip().lower() != "false"
+    except Exception:
+        return True
+
+
+def toggle_desktop_icons() -> bool:
+    info = _detect_icon_schema()
+    if not info:
+        return False
+    schema, keys = info
+    target = "false" if are_desktop_icons_visible() else "true"
+    for k in keys:
+        try:
+            subprocess.run(["gsettings", "set", schema, k, target], check=False, timeout=2)
+        except Exception:
+            pass
+    return True
+
+
+def show_identify_overlays(monitors: list[Monitor], duration_ms: int = 2200, use_main_loop: bool = True) -> None:
+    if not monitors or not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk, GLib, Gtk
+
+        css = Gtk.CssProvider()
+        css.load_from_data(
+            b"window.ws-id { background-color: rgba(18, 20, 26, 0.92); border: 2px solid #6366f1; border-radius: 12px; }"
+            b"label.ws-id-num { color: #818cf8; font-size: 32px; font-weight: 800; }"
+            b"label.ws-id-text { color: #f8fafc; font-size: 16px; font-weight: 700; }"
+            b"label.ws-id-sub { color: #94a3b8; font-size: 12px; }"
+        )
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        wins: list[Gtk.Window] = []
+        for idx, m in enumerate(monitors, start=1):
+            w = Gtk.Window(type=Gtk.WindowType.POPUP)
+            w.get_style_context().add_class("ws-id")
+            w.set_decorated(False)
+            w.set_keep_above(True)
+            w.set_skip_taskbar_hint(True)
+            w.set_accept_focus(False)
+            w.set_app_paintable(True)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            box.set_border_width(14)
+            lbl_num = Gtk.Label(label=str(idx))
+            lbl_num.get_style_context().add_class("ws-id-num")
+            lbl_id = Gtk.Label(label=m.short_id)
+            lbl_id.get_style_context().add_class("ws-id-text")
+            prim = " · Primary" if m.is_primary else ""
+            lbl_sub = Gtk.Label(label=f"{m.phys_width}x{m.phys_height}{prim}")
+            lbl_sub.get_style_context().add_class("ws-id-sub")
+            box.pack_start(lbl_num, False, False, 0)
+            box.pack_start(lbl_id, False, False, 0)
+            box.pack_start(lbl_sub, False, False, 0)
+            w.add(box)
+            w.move(m.x + 28, m.y + 42)
+            w.show_all()
+            wins.append(w)
+
+        def _close() -> bool:
+            for win in wins:
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+            if use_main_loop and Gtk.main_level() > 0:
+                Gtk.main_quit()
+            return False
+
+        GLib.timeout_add(duration_ms, _close)
+        if use_main_loop:
+            Gtk.main()
+    except Exception:
+        pass
+
+
+# ------------------------------------------------------------
 # Controller
 # ------------------------------------------------------------
 
@@ -775,23 +960,41 @@ class WallShiftLinux:
         for p in cfg.get("MainWallpaperPresets", []):
             if isinstance(p, dict) and p.get("Label") and p.get("Wallpaper"):
                 presets.append((str(p["Label"]), resolve_asset_path(self.base_dir, str(p["Wallpaper"]))))
-        mon_lines = [f"{m.short_id}={Path(assigned.get(m.connector, fb_static)).name}" for m in mons]
+        mon_lines = [
+            (
+                f"{m.short_id} ({m.phys_width}x{m.phys_height}) = {Path(assigned.get(m.connector, fb_static)).name}",
+                m.short_id,
+            )
+            for m in mons
+        ]
         return {
             "use_fallback": use_fb,
             "force_fallback": bool(cfg.get("ForceFallbackWallpaper", False)),
             "paused": bool(cfg.get("PauseAutoSwitching", False)),
+            "icons_hidden": not are_desktop_icons_visible(),
+            "icons_supported": _detect_icon_schema() is not None,
             "monitors": mon_lines,
             "presets": presets,
             "photos_dir": str(self.base_dir / "Photos"),
             "current_main": resolve_asset_path(self.base_dir, str(cfg.get("MainWallpaper", ""))),
         }
 
+    def _detected_monitor_entries(self) -> list[tuple[str, str]]:
+        mons = get_monitors(self.backend)
+        entries: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for m in mons:
+            if m.short_id and m.short_id not in seen:
+                seen.add(m.short_id)
+                prim = ", Primary" if m.is_primary else ""
+                entries.append((m.short_id, f"{m.short_id} ({m.phys_width}x{m.phys_height}{prim})"))
+        return entries
+
     def open_settings(self, standalone: bool = False) -> None:
         sys.path.insert(0, str(SCRIPT_DIR))
         from settings_ui import open_settings_dialog
         cfg = load_config(self.config_path, self.logger)
-        mons = get_monitors(self.backend)
-        detected = list(dict.fromkeys(m.short_id for m in mons if m.short_id))
+        detected = self._detected_monitor_entries()
 
         def _on_save(updated: dict[str, Any]) -> None:
             save_config(self.config_path, updated)
@@ -806,10 +1009,8 @@ class WallShiftLinux:
             detected_monitors=detected,
             icon_path=self.get_icon_path(),
             on_save=None if standalone else _on_save,
+            on_identify=lambda: show_identify_overlays(get_monitors(self.backend), use_main_loop=False),
         )
-        if standalone:
-            # open_settings_dialog returns the new config dict in standalone mode
-            pass
 
     def apply(self, reason: str = "Manual", force: bool = False, daemon_mode: bool = False) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -995,6 +1196,17 @@ class WallShiftLinux:
         signal.signal(signal.SIGTERM, _stop)
         signal.signal(signal.SIGINT, _stop)
 
+        # Periodic lightweight fullscreen check for mpvpaper (no-op when no videos are playing)
+        def _fs_tick() -> bool:
+            if self.animated.procs:
+                cur_cfg = load_config(self.config_path, self.logger)
+                self.animated.update_fullscreen_pause(
+                    self.backend, bool(cur_cfg.get("PauseAnimatedOnFullscreen", True))
+                )
+            return True
+
+        fs_timer_id = GLib.timeout_add(1500, _fs_tick)
+
         self.logger.write(f"WallShift Linux daemon started (backend={self.backend}, debounce={debounce_ms} ms).")
         self.apply(reason="Startup", force=True, daemon_mode=True)
 
@@ -1019,6 +1231,13 @@ class WallShiftLinux:
                     elif self.tray is not None:
                         self.tray.rebuild_menu()
 
+                def _toggle_icons() -> None:
+                    if toggle_desktop_icons():
+                        hidden = not are_desktop_icons_visible()
+                        self.logger.write(f"Desktop icons {'hidden' if hidden else 'shown'} from tray menu.")
+                    if self.tray is not None:
+                        self.tray.rebuild_menu()
+
                 def _set_main(path_str: str) -> None:
                     if not os.path.isfile(path_str):
                         return
@@ -1039,6 +1258,8 @@ class WallShiftLinux:
                     on_refresh=lambda: self.apply(reason="Manual tray refresh", force=True, daemon_mode=True),
                     on_toggle_fallback=_toggle_fb,
                     on_toggle_pause=_toggle_pause,
+                    on_toggle_icons=_toggle_icons,
+                    on_identify=lambda: show_identify_overlays(get_monitors(self.backend), use_main_loop=False),
                     on_select_main=_set_main,
                     on_quit=_stop,
                 )
@@ -1067,6 +1288,7 @@ class WallShiftLinux:
                     pass
             _ = file_monitor
             _ = photos_monitor
+            _ = fs_timer_id
             self.logger.write("WallShift Linux daemon stopped.")
         return 0
 
@@ -1079,6 +1301,8 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="Force re-apply even if unchanged")
     parser.add_argument("--reason", type=str, default="Manual", help="Reason label for log entry")
     parser.add_argument("--list-monitors", action="store_true", help="List detected monitors")
+    parser.add_argument("--identify", action="store_true", help="Briefly show monitor IDs on each screen")
+    parser.add_argument("--toggle-icons", action="store_true", help="Toggle desktop icons (where supported)")
     parser.add_argument("--status", action="store_true", help="Print resolved status JSON")
     parser.add_argument("--toggle-fallback", action="store_true", help="Toggle ForceFallbackWallpaper")
     parser.add_argument("--toggle-pause", action="store_true", help="Toggle PauseAutoSwitching")
@@ -1129,18 +1353,27 @@ def main() -> int:
         }, indent=2))
         return 0
 
+    if args.identify:
+        show_identify_overlays(get_monitors(ws.backend), use_main_loop=True)
+        return 0
+
+    if args.toggle_icons:
+        ok = toggle_desktop_icons()
+        print(json.dumps({"supported": ok, "hidden": not are_desktop_icons_visible()}))
+        return 0 if ok else 1
+
     if args.settings:
         sys.path.insert(0, str(SCRIPT_DIR))
         from settings_ui import open_settings_dialog
         cfg = load_config(config_path, ws.logger)
-        mons = get_monitors(ws.backend)
-        detected = list(dict.fromkeys(m.short_id for m in mons if m.short_id))
+        detected = ws._detected_monitor_entries()
         updated = open_settings_dialog(
             base_dir=base_dir,
             current_cfg=cfg,
             detected_monitors=detected,
             icon_path=ws.get_icon_path(),
             on_save=None,
+            on_identify=lambda: show_identify_overlays(get_monitors(ws.backend), use_main_loop=False),
         )
         if updated is not None:
             save_config(config_path, updated)

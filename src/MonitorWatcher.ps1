@@ -196,11 +196,60 @@ function Save-WallpaperSettings {
         } catch {}
     }
 
-    $fullConfig['Wallpaper'] = $WallpaperSettings
+    # Ensure single-item collections always serialize as JSON arrays [...] instead of flattening in PS 5.1
+    $normWp = [ordered]@{}
+    foreach ($p in $WallpaperSettings.PSObject.Properties) {
+        if ($p.Name -in @('KnownSecondaryIds', 'TvMonitorRules', 'ResolutionRules', 'MainWallpaperPresets')) {
+            $normWp[$p.Name] = @($p.Value)
+        } else {
+            $normWp[$p.Name] = $p.Value
+        }
+    }
+    $fullConfig['Wallpaper'] = $normWp
     $tempPath = "$ConfigPath.tmp"
     $json = $fullConfig | ConvertTo-Json -Depth 8
+    # Patch PS 5.1 single-item array flattening if ConvertTo-Json collapsed any list key to {...}
+    foreach ($arrKey in @('KnownSecondaryIds', 'TvMonitorRules', 'ResolutionRules', 'MainWallpaperPresets')) {
+        $json = [System.Text.RegularExpressions.Regex]::Replace(
+            $json,
+            '("' + $arrKey + '"\s*:\s*)(\{[^{}]*\})',
+            '$1[$2]'
+        )
+    }
     [System.IO.File]::WriteAllText($tempPath, $json + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $tempPath -Destination $ConfigPath -Force
+}
+
+function Get-MonitorIdentifyList {
+    param($Desktop)
+    $list = @()
+    try {
+        $mons = @($Desktop.GetMonitors())
+        $imap = Get-MonitorIdMap -Monitors $mons
+        $live = [WallpaperInterop.DesktopWallpaper]::GetLiveDisplayState()
+        $pb = $live.PrimaryBounds
+        foreach ($m in $mons) {
+            $sid = $imap[$m.DevicePath]
+            $w = if ($m.HasBounds) { $m.Bounds.Right - $m.Bounds.Left } else { 0 }
+            $h = if ($m.HasBounds) { $m.Bounds.Bottom - $m.Bounds.Top } else { 0 }
+            $isPrim = ($m.HasBounds -and $m.Bounds.Left -eq $pb.Left -and $m.Bounds.Top -eq $pb.Top -and $m.Bounds.Right -eq $pb.Right -and $m.Bounds.Bottom -eq $pb.Bottom)
+            $label = if ($w -gt 0 -and $h -gt 0) {
+                $p = if ($isPrim) { ', Primary' } else { '' }
+                "$sid (${w}x${h}${p})"
+            } else { $sid }
+            $list += [PSCustomObject]@{
+                ShortId   = $sid
+                Label     = $label
+                HasBounds = [bool]$m.HasBounds
+                Left      = if ($m.HasBounds) { [int]$m.Bounds.Left } else { 0 }
+                Top       = if ($m.HasBounds) { [int]$m.Bounds.Top } else { 0 }
+                Width     = [int]$w
+                Height    = [int]$h
+                IsPrimary = [bool]$isPrim
+            }
+        }
+    } catch {}
+    return ,$list
 }
 
 function Get-MonitorBaseId {
@@ -835,18 +884,16 @@ function Update-WallShiftWallpapers {
 if ($OpenSettings) {
     $cfgNow = Get-WallpaperSettings
     Initialize-WallpaperInterop
-    $detected = @()
+    $monInfos = @()
     try {
         $dw = [WallpaperInterop.DesktopWallpaper]::Create()
-        $mons = @($dw.GetMonitors())
-        $imap = Get-MonitorIdMap -Monitors $mons
-        foreach ($m in $mons) {
-            $sid = $imap[$m.DevicePath]
-            if ($sid -and $sid -ne 'Unknown' -and -not ($detected -contains $sid)) { $detected += $sid }
-        }
+        $monInfos = Get-MonitorIdentifyList -Desktop $dw
         $dw.Dispose()
     } catch {}
-    $updated = Show-WallShiftSettingsDialog -RootDir $ScriptDir -CurrentConfig $cfgNow -DetectedMonitors $detected -IconPath $IconPath
+    $detected = @($monInfos | Where-Object { $_.ShortId -and $_.ShortId -ne 'Unknown' } | ForEach-Object { $_.Label })
+    $updated = Show-WallShiftSettingsDialog -RootDir $ScriptDir -CurrentConfig $cfgNow -DetectedMonitors $detected -IconPath $IconPath -OnIdentify {
+        Show-WallShiftIdentifyOverlay -MonitorInfos $monInfos
+    }
     if ($null -ne $updated) {
         Save-WallpaperSettings -WallpaperSettings $updated
         [void](Update-WallShiftWallpapers -Config $updated -RefreshNetwork -ForceApply -Reason 'Settings UI saved')
@@ -1041,6 +1088,7 @@ public class WallShiftWatcherForm : Form
     public Func<string> GetMainWallpaperCallback;
     public Action<string> SetMainWallpaperCallback;
     public Action AnimatedTickCallback;
+    public Action IdentifyMonitorsCallback;
 
     public WallShiftWatcherForm(
         string watchDir,
@@ -1146,6 +1194,10 @@ public class WallShiftWatcherForm : Form
                     item.Click += (cs, ce) => { try { Clipboard.SetText(shortIdCopy); WriteLog("Copied monitor ID: " + shortIdCopy); } catch { } };
                     monitorsMenuItem.DropDownItems.Add(item);
                 }
+                monitorsMenuItem.DropDownItems.Add(new ToolStripSeparator());
+                var idItem = new ToolStripMenuItem("Identify monitors");
+                idItem.Click += (cs, ce) => { if (IdentifyMonitorsCallback != null) { try { IdentifyMonitorsCallback(); } catch { } } };
+                monitorsMenuItem.DropDownItems.Add(idItem);
             }
         }
 
@@ -1637,22 +1689,21 @@ try {
 
     $watcher.OpenSettingsCallback = [Action]{
         $cfgNow = Get-WallpaperSettings
-        $detected = @()
-        try {
-            $mons = @($script:DesktopInterop.GetMonitors())
-            $imap = Get-MonitorIdMap -Monitors $mons
-            foreach ($m in $mons) {
-                $sid = $imap[$m.DevicePath]
-                if ($sid -and $sid -ne 'Unknown' -and -not ($detected -contains $sid)) { $detected += $sid }
-            }
-        } catch {}
-        $updated = Show-WallShiftSettingsDialog -RootDir $ScriptDir -CurrentConfig $cfgNow -DetectedMonitors $detected -IconPath $IconPath
+        $monInfos = Get-MonitorIdentifyList -Desktop $script:DesktopInterop
+        $detected = @($monInfos | Where-Object { $_.ShortId -and $_.ShortId -ne 'Unknown' } | ForEach-Object { $_.Label })
+        $updated = Show-WallShiftSettingsDialog -RootDir $ScriptDir -CurrentConfig $cfgNow -DetectedMonitors $detected -IconPath $IconPath -OnIdentify {
+            Show-WallShiftIdentifyOverlay -MonitorInfos (Get-MonitorIdentifyList -Desktop $script:DesktopInterop)
+        }
         if ($null -ne $updated) {
             $script:Config = $updated
             Save-WallpaperSettings -WallpaperSettings $updated
             $watcher.WriteLog("Settings saved from UI.")
             $watcher.QueueUpdate("Settings UI saved", $true, $true, $false)
         }
+    }
+
+    $watcher.IdentifyMonitorsCallback = [Action]{
+        Show-WallShiftIdentifyOverlay -MonitorInfos (Get-MonitorIdentifyList -Desktop $script:DesktopInterop)
     }
 
     $watcher.GetPauseStateCallback = [Func[bool]]{

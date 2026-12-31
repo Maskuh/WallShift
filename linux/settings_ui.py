@@ -128,9 +128,10 @@ def _resolve_display_path(base_dir: Path, val: str) -> str:
 def open_settings_dialog(
     base_dir: Path,
     current_cfg: dict[str, Any],
-    detected_monitors: list[str],
+    detected_monitors: list[Any],
     icon_path: str = "",
     on_save: Callable[[dict[str, Any]], None] | None = None,
+    on_identify: Callable[[], None] | None = None,
 ) -> dict[str, Any] | None:
     import gi
     gi.require_version("Gtk", "3.0")
@@ -198,11 +199,55 @@ def open_settings_dialog(
             lbl.get_style_context().add_class(css_class)
         return lbl
 
-    def make_entry_browse(initial: str) -> tuple[Gtk.Box, Gtk.Entry]:
+    # Normalize monitor entries to (raw_short_id, rich_label)
+    mon_entries: list[tuple[str, str]] = []
+    mon_raw_ids: list[str] = []
+    for entry in detected_monitors:
+        if isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            raw_id, label_txt = str(entry[0]), str(entry[1])
+        else:
+            raw_id, label_txt = str(entry), str(entry)
+        if raw_id and raw_id not in mon_raw_ids:
+            mon_raw_ids.append(raw_id)
+            mon_entries.append((raw_id, label_txt))
+
+    def _raw_id_from_label(lbl: str) -> str:
+        t = (lbl or "").strip()
+        for rid, ltxt in mon_entries:
+            if t == ltxt or t == rid:
+                return rid
+        return t.split(" (", 1)[0].strip()
+
+    def make_thumb_preview(w: int = 96, h: int = 54) -> tuple[Gtk.Box, Gtk.Image]:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.get_style_context().add_class("preview-box")
+        box.set_size_request(w, h)
+        im = Gtk.Image()
+        box.pack_start(im, True, True, 0)
+        return box, im
+
+    def set_thumb(img_widget: Gtk.Image, raw_val: str, w: int = 92, h: int = 50) -> None:
+        fp = _resolve_display_path(base_dir, raw_val)
+        if fp and os.path.isfile(fp) and Path(fp).suffix.lower() not in {".mp4", ".mov", ".wmv", ".m4v"}:
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(fp, w, h, True)
+                img_widget.set_from_pixbuf(pb)
+                return
+            except Exception:
+                pass
+        img_widget.clear()
+
+    def make_entry_browse(initial: str, with_thumb: bool = False) -> tuple[Gtk.Box, Gtk.Entry]:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         entry = Gtk.Entry()
         entry.set_text(initial)
         btn = Gtk.Button(label="Browse...")
+        thumb_img = None
+        if with_thumb:
+            tbox, thumb_img = make_thumb_preview(84, 48)
+            row.pack_start(tbox, False, False, 0)
+            entry.connect("changed", lambda *_a: set_thumb(thumb_img, entry.get_text(), 80, 44))
+            set_thumb(thumb_img, initial, 80, 44)
 
         def _on_browse(*_a: Any) -> None:
             p = browse_media(_resolve_display_path(base_dir, entry.get_text()))
@@ -235,30 +280,35 @@ def open_settings_dialog(
     notebook.append_page(tab_displays, Gtk.Label(label="Displays"))
 
     tab_displays.pack_start(make_label("Main monitor wallpaper:", bold=True), False, False, 0)
-    row_main, ent_main = make_entry_browse(str(current_cfg.get("MainWallpaper", "")))
+    row_main, ent_main = make_entry_browse(str(current_cfg.get("MainWallpaper", "")), with_thumb=True)
     tab_displays.pack_start(row_main, False, False, 0)
 
     tab_displays.pack_start(make_label("Secondary monitor wallpaper:", bold=True), False, False, 2)
-    row_sec, ent_sec = make_entry_browse(str(current_cfg.get("SecondaryWallpaper", "")))
+    row_sec, ent_sec = make_entry_browse(str(current_cfg.get("SecondaryWallpaper", "")), with_thumb=True)
     tab_displays.pack_start(row_sec, False, False, 0)
 
     tab_displays.pack_start(make_label("Preferred primary monitor (optional):", bold=True), False, False, 2)
-    pref_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    pref_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
     cmb_pref = Gtk.ComboBoxText()
     cmb_pref.append_text("(Auto)")
-    for m in detected_monitors:
-        cmb_pref.append_text(m)
+    for _rid, lbl_txt in mon_entries:
+        cmb_pref.append_text(lbl_txt)
     cur_pref = str(current_cfg.get("PreferredPrimaryId", "") or "").strip()
     if cur_pref:
-        if cur_pref not in detected_monitors:
+        if cur_pref not in mon_raw_ids:
             cmb_pref.append_text(cur_pref)
-        idx = 1 + (detected_monitors.index(cur_pref) if cur_pref in detected_monitors else len(detected_monitors))
-        cmb_pref.set_active(idx)
+            cmb_pref.set_active(1 + len(mon_entries))
+        else:
+            cmb_pref.set_active(1 + mon_raw_ids.index(cur_pref))
     else:
         cmb_pref.set_active(0)
-    cmb_pref.set_size_request(150, -1)
+    cmb_pref.set_size_request(190, -1)
     pref_row.pack_start(cmb_pref, False, False, 0)
-    lbl_det = make_label("Detected monitor IDs appear automatically.", "muted")
+    if on_identify is not None:
+        btn_identify = Gtk.Button(label="Identify Monitors")
+        btn_identify.connect("clicked", lambda *_a: on_identify())
+        pref_row.pack_start(btn_identify, False, False, 0)
+    lbl_det = make_label("Shows ID & resolution.", "muted")
     lbl_det.set_line_wrap(True)
     pref_row.pack_start(lbl_det, True, True, 0)
     tab_displays.pack_start(pref_row, False, False, 0)
@@ -282,9 +332,9 @@ def open_settings_dialog(
     cmb_rule_id.set_size_request(100, -1)
     cmb_rule_id.get_child().set_width_chars(10)
     rule_ids_seen: set[str] = set()
-    for m in detected_monitors:
-        cmb_rule_id.append_text(m)
-        rule_ids_seen.add(m)
+    for _rid, lbl_txt in mon_entries:
+        cmb_rule_id.append_text(lbl_txt)
+        rule_ids_seen.add(_rid)
     for row in store_rules:
         if row[0] not in rule_ids_seen:
             cmb_rule_id.append_text(row[0])
@@ -296,14 +346,14 @@ def open_settings_dialog(
     btn_rule_del = Gtk.Button(label="Remove")
 
     def _on_rule_id_changed(*_a: Any) -> None:
-        sid = (cmb_rule_id.get_active_text() or "").strip()
+        sid = _raw_id_from_label(cmb_rule_id.get_active_text() or "")
         for row in store_rules:
             if row[0].lower() == sid.lower():
                 ent_rule_wp.set_text(row[1])
                 return
 
     def _upsert_rule() -> None:
-        sid = (cmb_rule_id.get_active_text() or "").strip()
+        sid = _raw_id_from_label(cmb_rule_id.get_active_text() or "")
         wp = ent_rule_wp.get_text().strip()
         if not sid or not wp:
             return
@@ -530,7 +580,7 @@ def open_settings_dialog(
     def _on_save(*_a: Any) -> None:
         _upsert_rule()
         pref_txt = (cmb_pref.get_active_text() or "").strip()
-        pref_out = "" if pref_txt in ("", "(Auto)") else pref_txt
+        pref_out = "" if pref_txt in ("", "(Auto)") else _raw_id_from_label(pref_txt)
         out_cfg = {
             "AutoFallbackOnUntrustedNetwork": chk_auto_fb.get_active(),
             "ForceFallbackWallpaper": chk_force_fb.get_active(),

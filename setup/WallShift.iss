@@ -32,6 +32,7 @@ Source: "..\src\MonitorWatcher.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\SettingsUI.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\AnimatedWallpaper.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\bin\WallShiftVideo.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\bin\WallShift.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\src\Start-MonitorWatcher.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\wallshift-config.example.json"; DestDir: "{app}"; DestName: "wallshift-config.json"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "..\assets\WallShift.ico"; DestDir: "{app}\Photos"; Flags: ignoreversion
@@ -41,12 +42,12 @@ Source: "..\scripts\Manage-WatcherTask.ps1"; DestDir: "{app}\setup"; Flags: igno
 
 [Icons]
 Name: "{autoprograms}\WallShift\WallShift Settings"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\MonitorWatcher.ps1"" -OpenSettings"; WorkingDir: "{app}"; IconFilename: "{app}\Photos\WallShift.ico"
-Name: "{autoprograms}\WallShift\Start WallShift"; Filename: "wscript.exe"; Parameters: """{app}\Start-MonitorWatcher.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\Photos\WallShift.ico"
+Name: "{autoprograms}\WallShift\Start WallShift"; Filename: "{app}\WallShift.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Photos\WallShift.ico"
 Name: "{autoprograms}\WallShift\Uninstall WallShift"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup\Manage-WatcherTask.ps1"" -Action Register"; WorkingDir: "{app}"; StatusMsg: "Registering WallShift startup task..."; Flags: runhidden waituntilterminated runasoriginaluser; Tasks: watcher
-Filename: "wscript.exe"; Parameters: """{app}\Start-MonitorWatcher.vbs"""; WorkingDir: "{app}"; Description: "Start WallShift now"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\WallShift.exe"; WorkingDir: "{app}"; Description: "Start WallShift now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup\Manage-WatcherTask.ps1"" -Action Unregister"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; Tasks: watcher; RunOnceId: "WallShiftUnregisterWatcherTask"

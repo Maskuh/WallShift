@@ -44,12 +44,13 @@ jobs:
       - name: Setup MSVC x64
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Compile native C++ WallShiftVideo.exe
+      - name: Compile native C++ binaries (WallShiftVideo.exe & WallShift.exe)
         shell: cmd
         run: |
           if not exist bin mkdir bin
           cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 src\native\WallShiftVideo.cpp /Fo:bin\WallShiftVideo.obj /Fe:bin\WallShiftVideo.exe /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF
-          del /q bin\WallShiftVideo.obj
+          cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 src\native\WallShiftWatcher.cpp /Fo:bin\WallShiftWatcher.obj /Fe:bin\WallShift.exe /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF
+          del /q bin\*.obj
 
       - name: Python syntax check (Linux port)
         shell: powershell

@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # SettingsUI.ps1
 # Sleek full-dark WinForms Settings window for WallShift
 # ============================================================
@@ -119,12 +119,90 @@ public static class WallShiftWindowInterop
 '@
 }
 
+function Show-WallShiftIdentifyOverlay {
+    param(
+        [Parameter(Mandatory = $true)]$MonitorInfos,
+        [int]$DurationMs = 2200
+    )
+
+    $active = @($MonitorInfos | Where-Object { $null -ne $_ -and $_.HasBounds -and $_.Width -gt 0 -and $_.Height -gt 0 })
+    if ($active.Count -eq 0) { return }
+
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+
+    $overlays = New-Object System.Collections.Generic.List[System.Windows.Forms.Form]
+    $fontNum  = New-Object System.Drawing.Font('Segoe UI', 24, [System.Drawing.FontStyle]::Bold)
+    $fontId   = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $fontSub  = New-Object System.Drawing.Font('Segoe UI', 9.25)
+    $accentPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(99, 102, 241), 2)
+
+    $idx = 1
+    foreach ($m in $active) {
+        $ov = New-Object System.Windows.Forms.Form
+        $ov.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+        $ov.ShowInTaskbar = $false
+        $ov.TopMost = $true
+        $ov.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+        $ov.BackColor = [System.Drawing.Color]::FromArgb(18, 20, 26)
+        $ov.Opacity = 0.93
+        $ov.Size = New-Object System.Drawing.Size(272, 118)
+        $ov.Location = New-Object System.Drawing.Point(([int]$m.Left + 26), ([int]$m.Top + 26))
+        $ov.Add_Paint({ param($s, $e) $e.Graphics.DrawRectangle($accentPen, 1, 1, $s.Width - 3, $s.Height - 3) })
+
+        $lblNum = New-Object System.Windows.Forms.Label
+        $lblNum.Text = "$idx"
+        $lblNum.ForeColor = [System.Drawing.Color]::FromArgb(129, 140, 248)
+        $lblNum.Font = $fontNum
+        $lblNum.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+        $lblNum.Location = New-Object System.Drawing.Point(8, 8)
+        $lblNum.Size = New-Object System.Drawing.Size(256, 44)
+        $ov.Controls.Add($lblNum)
+
+        $lblId = New-Object System.Windows.Forms.Label
+        $lblId.Text = [string]$m.ShortId
+        $lblId.ForeColor = [System.Drawing.Color]::FromArgb(248, 250, 252)
+        $lblId.Font = $fontId
+        $lblId.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+        $lblId.Location = New-Object System.Drawing.Point(8, 54)
+        $lblId.Size = New-Object System.Drawing.Size(256, 26)
+        $ov.Controls.Add($lblId)
+
+        $primTxt = if ($m.IsPrimary) { ' · Primary' } else { '' }
+        $lblSub = New-Object System.Windows.Forms.Label
+        $lblSub.Text = "$($m.Width)x$($m.Height)$primTxt"
+        $lblSub.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
+        $lblSub.Font = $fontSub
+        $lblSub.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+        $lblSub.Location = New-Object System.Drawing.Point(8, 82)
+        $lblSub.Size = New-Object System.Drawing.Size(256, 22)
+        $ov.Controls.Add($lblSub)
+
+        $ov.Show()
+        $overlays.Add($ov)
+        $idx++
+    }
+
+    $timer = New-Object System.Windows.Forms.Timer
+    $timer.Interval = [Math]::Max(500, $DurationMs)
+    $timer.Add_Tick({
+        $timer.Stop()
+        $timer.Dispose()
+        foreach ($ov in $overlays) {
+            try { $ov.Close(); $ov.Dispose() } catch {}
+        }
+        $fontNum.Dispose(); $fontId.Dispose(); $fontSub.Dispose(); $accentPen.Dispose()
+    })
+    $timer.Start()
+}
+
 function Show-WallShiftSettingsDialog {
     param(
         [Parameter(Mandatory = $true)][string]$RootDir,
         [Parameter(Mandatory = $true)]$CurrentConfig,
         [string[]]$DetectedMonitors = @(),
-        [string]$IconPath = ''
+        [string]$IconPath = '',
+        [scriptblock]$OnIdentify = $null
     )
 
     Add-Type -AssemblyName System.Windows.Forms
@@ -326,50 +404,114 @@ function Show-WallShiftSettingsDialog {
     $btnTab3.Add_Click({ & $selectTab 2 })
     & $selectTab 0
 
+    function ConvertFrom-MonitorLabel([string]$labelText) {
+        $t = if ($labelText) { $labelText.Trim() } else { '' }
+        if ($t -match '^([^\s(]+)\s*\(') { return $Matches[1] }
+        return $t
+    }
+
+    function Set-WallShiftThumbPreview($picBox, $lblVid, [string]$rawPath) {
+        try {
+            if ($null -ne $picBox.Image) { $old = $picBox.Image; $picBox.Image = $null; $old.Dispose() }
+            $fp = Resolve-WallShiftAssetPath -Root $RootDir -PathValue $rawPath
+            $ext = if ($fp) { [System.IO.Path]::GetExtension($fp).ToLowerInvariant() } else { '' }
+            if ($ext -in @('.mp4', '.mov', '.wmv', '.m4v')) {
+                $picBox.Visible = $false
+                if ($null -ne $lblVid) { $lblVid.Visible = $true }
+            } else {
+                if ($null -ne $lblVid) { $lblVid.Visible = $false }
+                $picBox.Visible = $true
+                if ($fp -and (Test-Path -LiteralPath $fp)) {
+                    $bytes = [System.IO.File]::ReadAllBytes($fp)
+                    $ms = New-Object System.IO.MemoryStream(,$bytes)
+                    $picBox.Image = [System.Drawing.Image]::FromStream($ms)
+                }
+            }
+        } catch {}
+    }
+
     # ============================================================
     # TAB 1: DISPLAYS
     # ============================================================
-    $pnlDisplays.Controls.Add((New-Label 'Main monitor wallpaper:' 18 16 240 20 $false $true))
-    $txtMain = New-DarkTextBox ([string]$CurrentConfig.MainWallpaper) 18 38 486
+    $pnlDisplays.Controls.Add((New-Label 'Main monitor wallpaper:' 18 14 240 20 $false $true))
+    $picMainThumb = New-Object System.Windows.Forms.PictureBox
+    $picMainThumb.Location = New-Object System.Drawing.Point(18, 36); $picMainThumb.Size = New-Object System.Drawing.Size(64, 36)
+    $picMainThumb.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+    $picMainThumb.BackColor = [System.Drawing.Color]::FromArgb(14, 16, 22)
+    $picMainThumb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $pnlDisplays.Controls.Add($picMainThumb)
+    $lblMainVid = New-Label 'Video' 18 36 64 36 $true $true
+    $lblMainVid.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $lblMainVid.BackColor = [System.Drawing.Color]::FromArgb(14, 16, 22); $lblMainVid.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $lblMainVid.Visible = $false
+    $pnlDisplays.Controls.Add($lblMainVid)
+
+    $txtMain = New-DarkTextBox ([string]$CurrentConfig.MainWallpaper) 90 41 414
+    $txtMain.Add_TextChanged({ Set-WallShiftThumbPreview $picMainThumb $lblMainVid $txtMain.Text })
     $pnlDisplays.Controls.Add($txtMain)
-    $btnMainBrowse = New-DarkButton 'Browse...' 512 37 90 26
+    Set-WallShiftThumbPreview $picMainThumb $lblMainVid $txtMain.Text
+    $btnMainBrowse = New-DarkButton 'Browse...' 512 40 90 26
     $btnMainBrowse.Add_Click({
         $p = New-ImageBrowsePath (Resolve-WallShiftAssetPath -Root $RootDir -PathValue $txtMain.Text)
         if ($p) { $txtMain.Text = ConvertTo-RelativeAssetPath $p }
     })
     $pnlDisplays.Controls.Add($btnMainBrowse)
 
-    $pnlDisplays.Controls.Add((New-Label 'Secondary monitor wallpaper:' 18 76 260 20 $false $true))
-    $txtSec = New-DarkTextBox ([string]$CurrentConfig.SecondaryWallpaper) 18 98 486
+    $pnlDisplays.Controls.Add((New-Label 'Secondary monitor wallpaper:' 18 78 260 20 $false $true))
+    $picSecThumb = New-Object System.Windows.Forms.PictureBox
+    $picSecThumb.Location = New-Object System.Drawing.Point(18, 100); $picSecThumb.Size = New-Object System.Drawing.Size(64, 36)
+    $picSecThumb.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+    $picSecThumb.BackColor = [System.Drawing.Color]::FromArgb(14, 16, 22)
+    $picSecThumb.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $pnlDisplays.Controls.Add($picSecThumb)
+    $lblSecVid = New-Label 'Video' 18 100 64 36 $true $true
+    $lblSecVid.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
+    $lblSecVid.BackColor = [System.Drawing.Color]::FromArgb(14, 16, 22); $lblSecVid.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle; $lblSecVid.Visible = $false
+    $pnlDisplays.Controls.Add($lblSecVid)
+
+    $txtSec = New-DarkTextBox ([string]$CurrentConfig.SecondaryWallpaper) 90 105 414
+    $txtSec.Add_TextChanged({ Set-WallShiftThumbPreview $picSecThumb $lblSecVid $txtSec.Text })
     $pnlDisplays.Controls.Add($txtSec)
-    $btnSecBrowse = New-DarkButton 'Browse...' 512 97 90 26
+    Set-WallShiftThumbPreview $picSecThumb $lblSecVid $txtSec.Text
+    $btnSecBrowse = New-DarkButton 'Browse...' 512 104 90 26
     $btnSecBrowse.Add_Click({
         $p = New-ImageBrowsePath (Resolve-WallShiftAssetPath -Root $RootDir -PathValue $txtSec.Text)
         if ($p) { $txtSec.Text = ConvertTo-RelativeAssetPath $p }
     })
     $pnlDisplays.Controls.Add($btnSecBrowse)
 
-    $pnlDisplays.Controls.Add((New-Label 'Preferred primary monitor (optional):' 18 136 280 20 $false $true))
+    $pnlDisplays.Controls.Add((New-Label 'Preferred primary monitor (optional):' 18 142 280 20 $false $true))
     $cmbPref = New-Object System.Windows.Forms.ComboBox
-    $cmbPref.Location = New-Object System.Drawing.Point(18, 158)
-    $cmbPref.Size = New-Object System.Drawing.Size(260, 26)
+    $cmbPref.Location = New-Object System.Drawing.Point(18, 164)
+    $cmbPref.Size = New-Object System.Drawing.Size(280, 26)
     $cmbPref.BackColor = $bgInput; $cmbPref.ForeColor = $fgText; $cmbPref.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     [void]$cmbPref.Items.Add('(Auto)')
-    foreach ($m in $DetectedMonitors) { [void]$cmbPref.Items.Add($m) }
+    $prefMatch = $null
     $prefVal = [string]$CurrentConfig.PreferredPrimaryId
+    foreach ($m in $DetectedMonitors) {
+        [void]$cmbPref.Items.Add($m)
+        if ($prefVal -and (ConvertFrom-MonitorLabel $m) -eq $prefVal) { $prefMatch = $m }
+    }
     if (-not [string]::IsNullOrWhiteSpace($prefVal)) {
-        if (-not $cmbPref.Items.Contains($prefVal)) { [void]$cmbPref.Items.Add($prefVal) }
-        $cmbPref.SelectedItem = $prefVal
+        if ($prefMatch) {
+            $cmbPref.SelectedItem = $prefMatch
+        } else {
+            [void]$cmbPref.Items.Add($prefVal)
+            $cmbPref.SelectedItem = $prefVal
+        }
     } else {
         $cmbPref.SelectedIndex = 0
     }
     $pnlDisplays.Controls.Add($cmbPref)
-    $pnlDisplays.Controls.Add((New-Label 'Detected monitor IDs appear automatically.' 290 161 310 20 $true))
+    $btnIdentify = New-DarkButton 'Identify Monitors' 308 163 136 26
+    $btnIdentify.Enabled = ($null -ne $OnIdentify)
+    $btnIdentify.Add_Click({ if ($null -ne $OnIdentify) { & $OnIdentify } })
+    $pnlDisplays.Controls.Add($btnIdentify)
+    $pnlDisplays.Controls.Add((New-Label 'Shows ID && resolution.' 454 166 150 20 $true))
 
-    $pnlDisplays.Controls.Add((New-Label 'Per-monitor rules (TV / specific ShortId):' 18 196 340 20 $false $true))
-    $lvRules = New-DarkListView 18 218 584 90
-    [void]$lvRules.Columns.Add('Monitor ID', 140)
-    [void]$lvRules.Columns.Add('Wallpaper', 420)
+    $pnlDisplays.Controls.Add((New-Label 'Per-monitor rules (TV / specific ShortId):' 18 198 340 20 $false $true))
+    $lvRules = New-DarkListView 18 220 584 88
+    [void]$lvRules.Columns.Add('Monitor ID', 176)
+    [void]$lvRules.Columns.Add('Wallpaper', 384)
     foreach ($r in @($CurrentConfig.TvMonitorRules)) {
         if ($null -ne $r -and -not [string]::IsNullOrWhiteSpace([string]$r.ShortId)) {
             $item = New-Object System.Windows.Forms.ListViewItem([string]$r.ShortId)
@@ -381,22 +523,29 @@ function Show-WallShiftSettingsDialog {
 
     $cmbRuleId = New-Object System.Windows.Forms.ComboBox
     $cmbRuleId.Location = New-Object System.Drawing.Point(18, 316)
-    $cmbRuleId.Size = New-Object System.Drawing.Size(140, 26)
+    $cmbRuleId.Size = New-Object System.Drawing.Size(180, 26)
     $cmbRuleId.BackColor = $bgInput; $cmbRuleId.ForeColor = $fgText; $cmbRuleId.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-    foreach ($m in $DetectedMonitors) { [void]$cmbRuleId.Items.Add($m) }
+    $seenRawIds = @{}
+    foreach ($m in $DetectedMonitors) {
+        [void]$cmbRuleId.Items.Add($m)
+        $seenRawIds[(ConvertFrom-MonitorLabel $m)] = $true
+    }
     foreach ($r in @($CurrentConfig.TvMonitorRules)) {
         if ($null -ne $r -and -not [string]::IsNullOrWhiteSpace([string]$r.ShortId)) {
             $rid = [string]$r.ShortId
-            if (-not $cmbRuleId.Items.Contains($rid)) { [void]$cmbRuleId.Items.Add($rid) }
+            if (-not $seenRawIds.ContainsKey($rid)) {
+                [void]$cmbRuleId.Items.Add($rid)
+                $seenRawIds[$rid] = $true
+            }
         }
     }
     $pnlDisplays.Controls.Add($cmbRuleId)
 
-    $txtRuleWp = New-DarkTextBox '' 164 316 224
+    $txtRuleWp = New-DarkTextBox '' 204 316 184
     $pnlDisplays.Controls.Add($txtRuleWp)
 
     $cmbRuleId.Add_SelectedIndexChanged({
-        $selId = $cmbRuleId.Text.Trim()
+        $selId = ConvertFrom-MonitorLabel $cmbRuleId.Text
         if (-not $selId) { return }
         foreach ($existing in $lvRules.Items) {
             if ([string]::Equals($existing.Text, $selId, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -407,7 +556,8 @@ function Show-WallShiftSettingsDialog {
     })
 
     $upsertMonitorRule = {
-        $id = $cmbRuleId.Text.Trim(); $wp = $txtRuleWp.Text.Trim()
+        $id = ConvertFrom-MonitorLabel $cmbRuleId.Text
+        $wp = $txtRuleWp.Text.Trim()
         if (-not $id -or -not $wp) { return $false }
         foreach ($existing in $lvRules.Items) {
             if ([string]::Equals($existing.Text, $id, [System.StringComparison]::OrdinalIgnoreCase)) {
@@ -419,7 +569,10 @@ function Show-WallShiftSettingsDialog {
         $it = New-Object System.Windows.Forms.ListViewItem($id)
         [void]$it.SubItems.Add($wp)
         [void]$lvRules.Items.Add($it)
-        if (-not $cmbRuleId.Items.Contains($id)) { [void]$cmbRuleId.Items.Add($id) }
+        if (-not $seenRawIds.ContainsKey($id)) {
+            [void]$cmbRuleId.Items.Add($id)
+            $seenRawIds[$id] = $true
+        }
         $cmbRuleId.Text = ''; $txtRuleWp.Text = ''
         return $true
     }
@@ -695,7 +848,7 @@ function Show-WallShiftSettingsDialog {
         foreach ($it in $lvRes.Items) {
             $resOut += [PSCustomObject]@{ Width = [int]$it.Text; Height = [int]$it.SubItems[1].Text; Wallpaper = $it.SubItems[2].Text; Label = "$($it.Text)x$($it.SubItems[1].Text)" }
         }
-        $prefOut = if ($cmbPref.SelectedIndex -le 0 -or $cmbPref.Text -eq '(Auto)') { '' } else { $cmbPref.Text.Trim() }
+        $prefOut = if ($cmbPref.SelectedIndex -le 0 -or $cmbPref.Text -eq '(Auto)') { '' } else { ConvertFrom-MonitorLabel $cmbPref.Text }
 
         $outputConfig = [PSCustomObject]@{
             AutoFallbackOnUntrustedNetwork = [bool]$chkAutoFb.Checked
@@ -716,6 +869,8 @@ function Show-WallShiftSettingsDialog {
         }
     }
 
+    if ($null -ne $picMainThumb.Image) { $picMainThumb.Image.Dispose() }
+    if ($null -ne $picSecThumb.Image) { $picSecThumb.Image.Dispose() }
     if ($null -ne $picFb.Image) { $picFb.Image.Dispose() }
     $form.Dispose()
     return $outputConfig

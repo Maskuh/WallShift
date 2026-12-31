@@ -7,6 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $Root = Split-Path -Parent $PSScriptRoot
+$NativeExe = Join-Path $Root 'WallShift.exe'
 $VbsPath = Join-Path $Root 'Start-MonitorWatcher.vbs'
 $TaskFolderPath = '\WallShift'
 $TaskPath = '\WallShift\'
@@ -41,10 +42,6 @@ $User = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $Scheduler = $null
 
 try {
-    if (-not (Test-Path -LiteralPath $VbsPath)) {
-        throw "Watcher wrapper not found: $VbsPath"
-    }
-
     $Scheduler = New-Object -ComObject Schedule.Service
     $Scheduler.Connect()
 
@@ -61,10 +58,20 @@ try {
         }
     }
 
-    $TaskAction = New-ScheduledTaskAction `
-        -Execute (Join-Path $env:WINDIR 'System32\wscript.exe') `
-        -Argument ('"{0}"' -f $VbsPath) `
-        -WorkingDirectory $Root
+    if (Test-Path -LiteralPath $NativeExe) {
+        $TaskAction = New-ScheduledTaskAction `
+            -Execute $NativeExe `
+            -WorkingDirectory $Root
+    }
+    else {
+        if (-not (Test-Path -LiteralPath $VbsPath)) {
+            throw "Watcher launcher not found: $NativeExe or $VbsPath"
+        }
+        $TaskAction = New-ScheduledTaskAction `
+            -Execute (Join-Path $env:WINDIR 'System32\wscript.exe') `
+            -Argument ('"{0}"' -f $VbsPath) `
+            -WorkingDirectory $Root
+    }
 
     $Trigger = New-ScheduledTaskTrigger -AtLogOn -User $User
     $Principal = New-ScheduledTaskPrincipal `

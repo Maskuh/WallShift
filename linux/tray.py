@@ -40,6 +40,8 @@ class WallShiftTray:
         on_refresh: Callable[[], None],
         on_toggle_fallback: Callable[[], None],
         on_toggle_pause: Callable[[], None],
+        on_toggle_icons: Callable[[], None],
+        on_identify: Callable[[], None],
         on_select_main: Callable[[str], None],
         on_quit: Callable[[], None],
     ):
@@ -54,6 +56,8 @@ class WallShiftTray:
         self.on_refresh = on_refresh
         self.on_toggle_fallback = on_toggle_fallback
         self.on_toggle_pause = on_toggle_pause
+        self.on_toggle_icons = on_toggle_icons
+        self.on_identify = on_identify
         self.on_select_main = on_select_main
         self.on_quit = on_quit
 
@@ -91,10 +95,24 @@ class WallShiftTray:
             empty.set_sensitive(False)
             mon_sub.append(empty)
         else:
+            def _copy_id(short_id: str) -> None:
+                try:
+                    from gi.repository import Gdk
+                    cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+                    cb.set_text(short_id, -1)
+                    cb.store()
+                except Exception:
+                    pass
+
             for row in monitors:
-                mi = Gtk.MenuItem(label=row)
-                mi.set_sensitive(False)
+                label_text, copy_id = row if isinstance(row, (tuple, list)) else (str(row), str(row).split("=")[0].strip())
+                mi = Gtk.MenuItem(label=label_text)
+                mi.connect("activate", lambda _w, sid=copy_id: _copy_id(sid))
                 mon_sub.append(mi)
+            mon_sub.append(Gtk.SeparatorMenuItem())
+            id_item = Gtk.MenuItem(label="Identify monitors")
+            id_item.connect("activate", lambda *_a: self.on_identify())
+            mon_sub.append(id_item)
         mon_root.set_submenu(mon_sub)
         menu.append(mon_root)
 
@@ -117,6 +135,12 @@ class WallShiftTray:
         pause_item.set_active(bool(state.get("paused")))
         pause_item.connect("activate", lambda *_a: self.on_toggle_pause())
         menu.append(pause_item)
+
+        if state.get("icons_supported"):
+            icons_item = Gtk.CheckMenuItem(label="Hide desktop icons")
+            icons_item.set_active(bool(state.get("icons_hidden")))
+            icons_item.connect("activate", lambda *_a: self.on_toggle_icons())
+            menu.append(icons_item)
 
         main_root = Gtk.MenuItem(label="Main monitor wallpaper")
         main_sub = Gtk.Menu()

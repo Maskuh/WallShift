@@ -12,9 +12,11 @@ $Bin = Join-Path $Root 'bin'
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
 New-Item -ItemType Directory -Force -Path $Bin | Out-Null
 
-# Compile ultra-lightweight native C++ D3D11 + Media Foundation video host (WallShiftVideo.exe)
-$nativeSrc = Join-Path $Root 'src\native\WallShiftVideo.cpp'
-$nativeExe = Join-Path $Bin 'WallShiftVideo.exe'
+# Compile ultra-lightweight native C++ binaries (WallShiftVideo.exe + WallShift.exe)
+$nativeVideoSrc = Join-Path $Root 'src\native\WallShiftVideo.cpp'
+$nativeVideoExe = Join-Path $Bin 'WallShiftVideo.exe'
+$nativeWatchSrc = Join-Path $Root 'src\native\WallShiftWatcher.cpp'
+$nativeWatchExe = Join-Path $Bin 'WallShift.exe'
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vcvars = $null
 if (Test-Path $vswhere) {
@@ -24,14 +26,23 @@ if (Test-Path $vswhere) {
         if (Test-Path $cand) { $vcvars = $cand }
     }
 }
-if ($vcvars -and (Test-Path $nativeSrc)) {
-    Write-Host 'Compiling native WallShiftVideo.exe (D3D11 + Media Foundation)...'
-    $obj = Join-Path $Bin 'WallShiftVideo.obj'
-    cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeSrc`" /Fo:`"$obj`" /Fe:`"$nativeExe`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
-    if ($LASTEXITCODE -ne 0) { throw "Native C++ compile failed with exit code $LASTEXITCODE" }
-    Remove-Item -LiteralPath $obj -Force -ErrorAction SilentlyContinue
-} elseif (-not (Test-Path $nativeExe)) {
-    throw "MSVC Build Tools not found and $nativeExe does not exist."
+if ($vcvars) {
+    if (Test-Path $nativeVideoSrc) {
+        Write-Host 'Compiling native WallShiftVideo.exe (D3D11 + Media Foundation)...'
+        $objV = Join-Path $Bin 'WallShiftVideo.obj'
+        cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeVideoSrc`" /Fo:`"$objV`" /Fe:`"$nativeVideoExe`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
+        if ($LASTEXITCODE -ne 0) { throw "WallShiftVideo compile failed with exit code $LASTEXITCODE" }
+        Remove-Item -LiteralPath $objV -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path $nativeWatchSrc) {
+        Write-Host 'Compiling native WallShift.exe (Win32 watcher + tray)...'
+        $objW = Join-Path $Bin 'WallShiftWatcher.obj'
+        cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeWatchSrc`" /Fo:`"$objW`" /Fe:`"$nativeWatchExe`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
+        if ($LASTEXITCODE -ne 0) { throw "WallShiftWatcher compile failed with exit code $LASTEXITCODE" }
+        Remove-Item -LiteralPath $objW -Force -ErrorAction SilentlyContinue
+    }
+} elseif (-not (Test-Path $nativeVideoExe) -or -not (Test-Path $nativeWatchExe)) {
+    throw "MSVC Build Tools not found and prebuilt native binaries are missing in $Bin."
 }
 
 $iscc = @(
