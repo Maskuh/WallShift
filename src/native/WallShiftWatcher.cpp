@@ -14,6 +14,8 @@
 #define WIN32_LEAN_AND_MEAN
 
 #include <windows.h>
+#include <winsock2.h>
+#include <iphlpapi.h>
 #include <dbt.h>
 #include <netlistmgr.h>
 #include <objbase.h>
@@ -45,6 +47,7 @@
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "iphlpapi.lib")
 
 // ------------------------------------------------------------
 // COM IDesktopWallpaper (Windows 8+)
@@ -816,8 +819,49 @@ static std::vector<MonitorRec> GetMonitors() {
 }
 
 // ------------------------------------------------------------
-// Native Network Trust Check (INetworkListManager)
+// Native Network Trust Check (INetworkListManager, physical adapters only)
 // ------------------------------------------------------------
+static bool IsVirtualAdapterDescription(const std::wstring& desc) {
+    std::wstring low = ToLower(desc);
+    static const wchar_t* tokens[] = {
+        L"virtual", L"hyper-v", L"vethernet", L"tailscale", L"wireguard", L"wintun",
+        L"docker", L"wsl", L"zerotier", L"vmware", L"virtualbox", L"tap-windows",
+        L"tap adapter", L"vpn", L"loopback", L"spacedesk", L"npcap", L"bluetooth"
+    };
+    for (const wchar_t* tok : tokens) {
+        if (low.find(tok) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+static std::set<std::wstring> GetPhysicalAdapterGuids() {
+    std::set<std::wstring> out;
+    ULONG sz = 16384;
+    std::vector<BYTE> buf(sz);
+    auto* addrs = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data());
+    ULONG rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, addrs, &sz);
+    if (rc == ERROR_BUFFER_OVERFLOW) {
+        buf.resize(sz);
+        addrs = reinterpret_cast<PIP_ADAPTER_ADDRESSES>(buf.data());
+        rc = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_PREFIX, nullptr, addrs, &sz);
+    }
+    if (rc != NO_ERROR) return out;
+
+    for (auto* a = addrs; a != nullptr; a = a->Next) {
+        if (a->OperStatus != IfOperStatusUp) continue;
+        // Only physical Ethernet (6) or Wi-Fi (71)
+        if (a->IfType != IF_TYPE_ETHERNET_CSMACD && a->IfType != IF_TYPE_IEEE80211) continue;
+        std::wstring desc = a->Description ? a->Description : L"";
+        std::wstring fname = a->FriendlyName ? a->FriendlyName : L"";
+        if (IsVirtualAdapterDescription(desc) || IsVirtualAdapterDescription(fname)) continue;
+        if (a->AdapterName) {
+            std::wstring g = ToLower(Utf8ToWide(a->AdapterName));
+            out.insert(g);
+        }
+    }
+    return out;
+}
+
 static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::wstring& outSummary) {
     outFallback = true;
     outReason = L"Offline";
@@ -832,6 +876,7 @@ static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::w
         return;
     }
 
+    auto physicalGuids = GetPhysicalAdapterGuids();
     IEnumNetworks* en = nullptr;
     hr = nlm->GetNetworks(NLM_ENUM_NETWORK_CONNECTED, &en);
     if (FAILED(hr) || !en) { nlm->Release(); return; }
@@ -842,6 +887,27 @@ static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::w
     INetwork* net = nullptr;
     ULONG fetched = 0;
     while (en->Next(1, &net, &fetched) == S_OK && fetched == 1) {
+        // Skip networks bound exclusively to virtual/VPN/container adapters
+        bool hasPhysical = physicalGuids.empty(); // fail-safe if GetAdaptersAddresses returned empty
+        if (!physicalGuids.empty()) {
+            IEnumNetworkConnections* conns = nullptr;
+            if (SUCCEEDED(net->GetNetworkConnections(&conns)) && conns) {
+                INetworkConnection* nc = nullptr;
+                ULONG cf = 0;
+                while (conns->Next(1, &nc, &cf) == S_OK && cf == 1) {
+                    GUID aid{};
+                    if (SUCCEEDED(nc->GetAdapterId(&aid))) {
+                        wchar_t gbuf[64]{};
+                        StringFromGUID2(aid, gbuf, 64);
+                        if (physicalGuids.count(ToLower(gbuf))) hasPhysical = true;
+                    }
+                    nc->Release();
+                }
+                conns->Release();
+            }
+        }
+        if (!hasPhysical) { net->Release(); continue; }
+
         ++count;
         BSTR bName = nullptr;
         net->GetName(&bName);
@@ -866,11 +932,11 @@ static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::w
 
     if (count == 0) {
         outFallback = true;
-        outReason = L"No connected networks";
+        outReason = L"No connected physical networks";
         outSummary = L"Offline";
     } else {
         outFallback = anyNonPrivate;
-        outReason = anyNonPrivate ? reasons : L"All connected networks trusted";
+        outReason = anyNonPrivate ? reasons : L"All physical networks trusted";
         outSummary = details;
     }
 }
@@ -1379,7 +1445,8 @@ static void RegisterTrayIcon() {
     g_nid.uID = 1;
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAY;
-    HICON hIcon = (HICON)LoadImageW(nullptr, g_iconPath.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
+    HICON hIcon = LoadIconW(g_hInst, MAKEINTRESOURCEW(1));
+    if (!hIcon) hIcon = (HICON)LoadImageW(nullptr, g_iconPath.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
     g_nid.hIcon = hIcon ? hIcon : LoadIconW(nullptr, IDI_APPLICATION);
     wcscpy_s(g_nid.szTip, L"WallShift");
     g_trayActive = (Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE);

@@ -6,10 +6,11 @@ REPO_ROOT="$(cd "${SRC_DIR}/.." && pwd)"
 INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/wallshift"
 BIN_DIR="${HOME}/.local/bin"
 APPS_DIR="${HOME}/.local/share/applications"
+ICONS_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
 SYSTEMD_DIR="${HOME}/.config/systemd/user"
 
 echo "Installing WallShift Linux to ${INSTALL_DIR}..."
-mkdir -p "${INSTALL_DIR}/Photos" "${INSTALL_DIR}/assets" "${BIN_DIR}" "${APPS_DIR}" "${SYSTEMD_DIR}"
+mkdir -p "${INSTALL_DIR}/Photos" "${INSTALL_DIR}/assets" "${BIN_DIR}" "${APPS_DIR}" "${ICONS_DIR}" "${SYSTEMD_DIR}"
 
 install -m 755 "${SRC_DIR}/wallshift.py" "${INSTALL_DIR}/wallshift.py"
 install -m 644 "${SRC_DIR}/settings_ui.py" "${INSTALL_DIR}/settings_ui.py"
@@ -42,6 +43,11 @@ exec python3 "${INSTALL_DIR}/wallshift.py" --config "${INSTALL_DIR}/wallshift-co
 EOF
 chmod +x "${BIN_DIR}/wallshift"
 
+if [[ -f "${REPO_ROOT}/assets/wallshift-logo.png" ]]; then
+    install -m 644 "${REPO_ROOT}/assets/wallshift-logo.png" "${ICONS_DIR}/wallshift-settings.png"
+    command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
 # App launcher entry so "WallShift Settings" appears in Ubuntu Apps / Activities
 cat > "${APPS_DIR}/wallshift-settings.desktop" <<EOF
 [Desktop Entry]
@@ -49,7 +55,8 @@ Type=Application
 Name=WallShift Settings
 Comment=Configure per-monitor wallpapers, presets, and fallback
 Exec=${BIN_DIR}/wallshift --settings
-Icon=${INSTALL_DIR}/assets/wallshift-logo.png
+Icon=wallshift-settings
+StartupWMClass=wallshift-settings
 Categories=Settings;DesktopSettings;
 Terminal=false
 EOF

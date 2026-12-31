@@ -137,7 +137,13 @@ def open_settings_dialog(
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
     gi.require_version("GdkPixbuf", "2.0")
-    from gi.repository import Gdk, GdkPixbuf, Gtk
+    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+    # Give Settings a dedicated Wayland/X11 app_id matching wallshift-settings.desktop
+    # so GNOME shows the WallShift icon in the dock instead of a generic Python gear.
+    GLib.set_prgname("wallshift-settings")
+    GLib.set_application_name("WallShift Settings")
+    Gtk.Window.set_default_icon_name("wallshift-settings")
 
     provider = Gtk.CssProvider()
     provider.load_from_data(DARK_CSS)

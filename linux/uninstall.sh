@@ -14,7 +14,7 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user disable --now wallshift.service 2>/dev/null || true
 fi
 
-rm -f "${SERVICE_FILE}" "${BIN_FILE}" "${HOME}/.local/share/applications/wallshift-settings.desktop"
+rm -f "${SERVICE_FILE}" "${BIN_FILE}" "${HOME}/.local/share/applications/wallshift-settings.desktop" "${HOME}/.local/share/icons/hicolor/256x256/apps/wallshift-settings.png"
 rm -f "${INSTALL_DIR}/wallshift.py" "${INSTALL_DIR}/settings_ui.py" "${INSTALL_DIR}/tray.py"
 rm -rf "${INSTALL_DIR}/assets" "${HOME}/.cache/wallshift"
 

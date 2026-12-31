@@ -27,20 +27,30 @@ if (Test-Path $vswhere) {
     }
 }
 if ($vcvars) {
+    $rcSrc = Join-Path $Root 'src\native\WallShift.rc'
+    $resFile = Join-Path $Bin 'WallShift.res'
+    $resLink = ''
+    if (Test-Path $rcSrc) {
+        Write-Host 'Compiling WallShift.rc icon & version resource...'
+        cmd.exe /c "call `"$vcvars`" >nul && rc.exe /nologo /fo `"$resFile`" `"$rcSrc`""
+        if ($LASTEXITCODE -ne 0) { throw "rc.exe failed with exit code $LASTEXITCODE" }
+        $resLink = "`"$resFile`""
+    }
     if (Test-Path $nativeVideoSrc) {
         Write-Host 'Compiling native WallShiftVideo.exe (D3D11 + Media Foundation)...'
         $objV = Join-Path $Bin 'WallShiftVideo.obj'
-        cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeVideoSrc`" /Fo:`"$objV`" /Fe:`"$nativeVideoExe`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
+        cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeVideoSrc`" /Fo:`"$objV`" /Fe:`"$nativeVideoExe`" /link $resLink /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
         if ($LASTEXITCODE -ne 0) { throw "WallShiftVideo compile failed with exit code $LASTEXITCODE" }
         Remove-Item -LiteralPath $objV -Force -ErrorAction SilentlyContinue
     }
     if (Test-Path $nativeWatchSrc) {
         Write-Host 'Compiling native WallShift.exe (Win32 watcher + tray)...'
         $objW = Join-Path $Bin 'WallShiftWatcher.obj'
-        cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeWatchSrc`" /Fo:`"$objW`" /Fe:`"$nativeWatchExe`" /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
+        cmd.exe /c "call `"$vcvars`" >nul && cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 `"$nativeWatchSrc`" /Fo:`"$objW`" /Fe:`"$nativeWatchExe`" /link $resLink /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF"
         if ($LASTEXITCODE -ne 0) { throw "WallShiftWatcher compile failed with exit code $LASTEXITCODE" }
         Remove-Item -LiteralPath $objW -Force -ErrorAction SilentlyContinue
     }
+    Remove-Item -LiteralPath $resFile -Force -ErrorAction SilentlyContinue
 } elseif (-not (Test-Path $nativeVideoExe) -or -not (Test-Path $nativeWatchExe)) {
     throw "MSVC Build Tools not found and prebuilt native binaries are missing in $Bin."
 }

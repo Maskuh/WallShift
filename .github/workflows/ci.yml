@@ -48,9 +48,10 @@ jobs:
         shell: cmd
         run: |
           if not exist bin mkdir bin
-          cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 src\native\WallShiftVideo.cpp /Fo:bin\WallShiftVideo.obj /Fe:bin\WallShiftVideo.exe /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF
-          cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 src\native\WallShiftWatcher.cpp /Fo:bin\WallShiftWatcher.obj /Fe:bin\WallShift.exe /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF
-          del /q bin\*.obj
+          rc.exe /nologo /fo bin\WallShift.res src\native\WallShift.rc
+          cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 src\native\WallShiftVideo.cpp /Fo:bin\WallShiftVideo.obj /Fe:bin\WallShiftVideo.exe /link bin\WallShift.res /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF
+          cl.exe /nologo /O2 /GL /std:c++17 /EHsc /MT /W3 src\native\WallShiftWatcher.cpp /Fo:bin\WallShiftWatcher.obj /Fe:bin\WallShift.exe /link bin\WallShift.res /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF
+          del /q bin\*.obj bin\*.res
 
       - name: Python syntax check (Linux port)
         shell: powershell
