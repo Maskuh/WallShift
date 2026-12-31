@@ -61,17 +61,20 @@ enum CtrlId {
     ID_RES_LV = 307, ID_RES_W = 308, ID_RES_H = 309, ID_RES_WP = 310, ID_RES_BR = 311, ID_RES_ADD = 312, ID_RES_DEL = 313,
     ID_CHK_AUTOFB = 401, ID_FB_COMBO = 402, ID_FB_BROWSE = 403, ID_FB_THUMB = 404,
     ID_CHK_FORCEFB = 405, ID_CHK_PAUSE = 406, ID_CHK_PAUSEFS = 407, ID_CHK_TRAY = 408, ID_DEBOUNCE = 409,
-    ID_BTN_FOLDER = 501, ID_BTN_LOG = 502, ID_BTN_CANCEL = 503, ID_BTN_SAVE = 504,
+    ID_FIT_COMBO = 410, ID_SLIDE_MIN = 411, ID_SLIDE_SHUF = 412,
+    ID_PROF_COMBO = 413, ID_PROF_SAVE = 414, ID_PROF_DEL = 415,
+    ID_BTN_FOLDER = 501, ID_BTN_LOG = 502, ID_BTN_EXPORT = 503, ID_BTN_IMPORT = 504, ID_BTN_CANCEL = 505, ID_BTN_SAVE = 506,
 };
 
 struct State {
     HWND hwnd = nullptr;
     HINSTANCE hInst = nullptr;
-    std::wstring rootDir, logPath, iconPath;
+    std::wstring rootDir, configPath, logPath, iconPath;
     std::vector<SettingsMonitorItem> monitors;
     SettingsData data;
     void (*onIdentify)() = nullptr;
     void (*onSave)(const SettingsData&) = nullptr;
+    void (*onImported)(const std::wstring&) = nullptr;
 
     int activeTab = 0;
     HFONT fMain = nullptr, fBold = nullptr, fTitle = nullptr, fSub = nullptr;
@@ -83,7 +86,7 @@ struct State {
     // Controls we need to read/update
     HWND edMain = nullptr, thumbMain = nullptr;
     HWND edSec = nullptr, thumbSec = nullptr;
-    HWND cbPref = nullptr;
+    HWND cbPref = nullptr, cbFit = nullptr;
     HWND lvRules = nullptr, cbRuleId = nullptr, edRuleWp = nullptr;
 
     HWND lvPre = nullptr, edPreLbl = nullptr, edPreWp = nullptr;
@@ -91,6 +94,8 @@ struct State {
 
     HWND chkAutoFb = nullptr, cbFb = nullptr, thumbFb = nullptr;
     HWND chkForceFb = nullptr, chkPause = nullptr, chkPauseFs = nullptr, chkTray = nullptr, edDebounce = nullptr;
+    HWND edSlideMin = nullptr, chkSlideShuf = nullptr;
+    HWND cbProfile = nullptr;
 
     HBITMAP bmpMain = nullptr, bmpSec = nullptr, bmpFb = nullptr;
     bool vidMain = false, vidSec = false, vidFb = false;
@@ -518,6 +523,82 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
 
     if (id == ID_BTN_FOLDER) { ShellExecuteW(nullptr, L"open", s->rootDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
     if (id == ID_BTN_LOG) { if (IsFile(s->logPath)) ShellExecuteW(nullptr, L"open", s->logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
+    if (id == ID_BTN_EXPORT) {
+        wchar_t file[MAX_PATH * 2] = L"wallshift-config-backup.json";
+        OPENFILENAMEW ofn{ sizeof(ofn) };
+        ofn.hwndOwner = s->hwnd;
+        ofn.lpstrFilter = L"JSON Config (*.json)\0*.json\0All Files\0*.*\0";
+        ofn.lpstrFile = file;
+        ofn.nMaxFile = MAX_PATH * 2;
+        ofn.lpstrDefExt = L"json";
+        ofn.lpstrTitle = L"Export WallShift Configuration";
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+        if (GetSaveFileNameW(&ofn) && IsFile(s->configPath)) {
+            CopyFileW(s->configPath.c_str(), file, FALSE);
+        }
+        return 0;
+    }
+    if (id == ID_BTN_IMPORT) {
+        wchar_t file[MAX_PATH * 2]{};
+        OPENFILENAMEW ofn{ sizeof(ofn) };
+        ofn.hwndOwner = s->hwnd;
+        ofn.lpstrFilter = L"JSON Config (*.json)\0*.json\0All Files\0*.*\0";
+        ofn.lpstrFile = file;
+        ofn.nMaxFile = MAX_PATH * 2;
+        ofn.lpstrTitle = L"Import WallShift Configuration";
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (GetOpenFileNameW(&ofn)) {
+            if (s->onImported) s->onImported(file);
+            DestroyWindow(s->hwnd);
+        }
+        return 0;
+    }
+    if (id == ID_PROF_SAVE) {
+        std::wstring pname = GetText(s->cbProfile);
+        if (pname.empty()) return 0;
+        SettingsProfile prof;
+        prof.name = pname;
+        prof.mainWallpaper = GetText(s->edMain);
+        prof.secondaryWallpaper = GetText(s->edSec);
+        int ps = (int)SendMessageW(s->cbPref, CB_GETCURSEL, 0, 0);
+        if (ps > 0) {
+            int pl = (int)SendMessageW(s->cbPref, CB_GETLBTEXTLEN, ps, 0);
+            std::wstring pt(pl + 1, L'\0');
+            SendMessageW(s->cbPref, CB_GETLBTEXT, ps, (LPARAM)&pt[0]); pt.resize(pl);
+            prof.preferredPrimaryId = StripMonitorLabel(pt);
+        }
+        int fs = (int)SendMessageW(s->cbFit, CB_GETCURSEL, 0, 0);
+        static const wchar_t* fitNames[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
+        prof.fitMode = (fs >= 0 && fs < 5) ? fitNames[fs] : L"Fill";
+        int rc = ListView_GetItemCount(s->lvRules);
+        for (int i = 0; i < rc; ++i) prof.tvRules.push_back({ LvGetText(s->lvRules, i, 0), LvGetText(s->lvRules, i, 1) });
+        int rsc = ListView_GetItemCount(s->lvRes);
+        for (int i = 0; i < rsc; ++i) prof.resRules.push_back({ _wtoi(LvGetText(s->lvRes, i, 0).c_str()), _wtoi(LvGetText(s->lvRes, i, 1).c_str()), LvGetText(s->lvRes, i, 2) });
+
+        bool updated = false;
+        for (auto& ex : s->data.profiles) {
+            if (ToLow(ex.name) == ToLow(pname)) { ex = prof; updated = true; break; }
+        }
+        if (!updated) {
+            s->data.profiles.push_back(prof);
+            SendMessageW(s->cbProfile, CB_ADDSTRING, 0, (LPARAM)pname.c_str());
+        }
+        return 0;
+    }
+    if (id == ID_PROF_DEL) {
+        std::wstring pname = GetText(s->cbProfile);
+        if (pname.empty()) return 0;
+        for (auto it = s->data.profiles.begin(); it != s->data.profiles.end(); ++it) {
+            if (ToLow(it->name) == ToLow(pname)) {
+                s->data.profiles.erase(it);
+                int idx = (int)SendMessageW(s->cbProfile, CB_FINDSTRINGEXACT, -1, (LPARAM)pname.c_str());
+                if (idx != CB_ERR) SendMessageW(s->cbProfile, CB_DELETESTRING, idx, 0);
+                SetWindowTextW(s->cbProfile, L"");
+                break;
+            }
+        }
+        return 0;
+    }
     if (id == ID_BTN_CANCEL) { DestroyWindow(s->hwnd); return 0; }
 
     if (id == ID_BTN_SAVE) {
@@ -529,9 +610,15 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
         out.pauseAnimatedOnFullscreen = (SendMessageW(s->chkPauseFs, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.showTrayIcon = (SendMessageW(s->chkTray, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.debounceMs = (std::max)(0, (std::min)(5000, _wtoi(GetText(s->edDebounce).c_str())));
+        out.slideshowMinutes = (std::max)(0, (std::min)(1440, _wtoi(GetText(s->edSlideMin).c_str())));
+        out.slideshowShuffle = (SendMessageW(s->chkSlideShuf, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        static const wchar_t* fitNames[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
+        int fsel = (int)SendMessageW(s->cbFit, CB_GETCURSEL, 0, 0);
+        out.fitMode = (fsel >= 0 && fsel < 5) ? fitNames[fsel] : L"Fill";
         out.mainWallpaper = GetText(s->edMain);
         out.secondaryWallpaper = GetText(s->edSec);
         out.fallbackWallpaper = GetText(s->cbFb);
+        out.profiles = s->data.profiles;
         int psel = (int)SendMessageW(s->cbPref, CB_GETCURSEL, 0, 0);
         if (psel > 0) {
             int plen = (int)SendMessageW(s->cbPref, CB_GETLBTEXTLEN, psel, 0);
@@ -609,6 +696,33 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return TRUE;
         }
         break;
+    case WM_DROPFILES:
+        if (s) {
+            HDROP hDrop = (HDROP)wp;
+            wchar_t path[MAX_PATH * 2]{};
+            if (DragQueryFileW(hDrop, 0, path, MAX_PATH * 2) > 0 && IsFile(path)) {
+                POINT pt{};
+                DragQueryPoint(hDrop, &pt);
+                if (s->activeTab == 0) {
+                    if (pt.y < 185) {
+                        SetWindowTextW(s->edMain, MakeRelative(s->rootDir, path).c_str());
+                    } else if (pt.y < 252) {
+                        SetWindowTextW(s->edSec, MakeRelative(s->rootDir, path).c_str());
+                    } else {
+                        SetWindowTextW(s->edRuleWp, MakeRelative(s->rootDir, path).c_str());
+                    }
+                } else if (s->activeTab == 2) {
+                    std::wstring fp = path;
+                    if (SendMessageW(s->cbFb, CB_FINDSTRINGEXACT, -1, (LPARAM)fp.c_str()) == CB_ERR)
+                        SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)fp.c_str());
+                    SetWindowTextW(s->cbFb, fp.c_str());
+                    RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, fp, 220, 122);
+                }
+            }
+            DragFinish(hDrop);
+            return 0;
+        }
+        break;
     case WM_COMMAND:
         if (s) return HandleCommand(s, wp, lp);
         break;
@@ -647,12 +761,14 @@ void ShowNativeSettingsDialog(
     HWND owner,
     HINSTANCE hInst,
     const std::wstring& rootDir,
+    const std::wstring& configPath,
     const std::wstring& logPath,
     const std::wstring& iconPath,
     const std::vector<SettingsMonitorItem>& monitors,
     const SettingsData& initial,
     void (*onIdentify)(),
-    void (*onSave)(const SettingsData& updated)
+    void (*onSave)(const SettingsData& updated),
+    void (*onImported)(const std::wstring& importedPath)
 ) {
     if (g_st && g_st->hwnd && IsWindow(g_st->hwnd)) {
         ShowWindow(g_st->hwnd, SW_RESTORE);
@@ -683,12 +799,14 @@ void ShowNativeSettingsDialog(
     g_st = s;
     s->hInst = hInst;
     s->rootDir = rootDir;
+    s->configPath = configPath;
     s->logPath = logPath;
     s->iconPath = iconPath;
     s->monitors = monitors;
     s->data = initial;
     s->onIdentify = onIdentify;
     s->onSave = onSave;
+    s->onImported = onImported;
 
     s->fMain  = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     s->fBold  = CreateFontW(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -746,8 +864,9 @@ void ShowNativeSettingsDialog(
     s->edSec = MkEdit(p1, hInst, ID_SEC_EDIT, initial.secondaryWallpaper, 90, 105, 414, 26, s->fMain);
     MkBtn(p1, hInst, ID_SEC_BROWSE, L"Browse...", 512, 104, 90, 28, s->fMain);
 
-    MkLabel(p1, hInst, L"Preferred primary monitor (optional):", 18, 142, 280, 20, s->fBold);
-    s->cbPref = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 18, 164, 280, 200, p1, (HMENU)ID_PREF_COMBO, hInst, nullptr);
+    MkLabel(p1, hInst, L"Preferred primary monitor (optional):", 18, 142, 240, 20, s->fBold);
+    MkLabel(p1, hInst, L"Fit mode:", 456, 142, 120, 20, s->fBold);
+    s->cbPref = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 18, 164, 276, 200, p1, (HMENU)ID_PREF_COMBO, hInst, nullptr);
     SendMessageW(s->cbPref, WM_SETFONT, (WPARAM)s->fMain, TRUE);
     SendMessageW(s->cbPref, CB_ADDSTRING, 0, (LPARAM)L"(Auto)");
     int prefIdx = 0;
@@ -760,9 +879,18 @@ void ShowNativeSettingsDialog(
         prefIdx = (int)monitors.size() + 1;
     }
     SendMessageW(s->cbPref, CB_SETCURSEL, prefIdx, 0);
-    HWND idBtn = MkBtn(p1, hInst, ID_IDENTIFY, L"Identify Monitors", 308, 163, 136, 26, s->fMain);
+    HWND idBtn = MkBtn(p1, hInst, ID_IDENTIFY, L"Identify Monitors", 304, 163, 140, 26, s->fMain);
     EnableWindow(idBtn, onIdentify != nullptr);
-    MkLabel(p1, hInst, L"Shows ID & resolution.", 454, 167, 150, 20, s->fSub);
+
+    s->cbFit = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 456, 164, 146, 200, p1, (HMENU)ID_FIT_COMBO, hInst, nullptr);
+    SendMessageW(s->cbFit, WM_SETFONT, (WPARAM)s->fMain, TRUE);
+    static const wchar_t* fitOpts[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
+    int fitIdx = 0;
+    for (int i = 0; i < 5; ++i) {
+        SendMessageW(s->cbFit, CB_ADDSTRING, 0, (LPARAM)fitOpts[i]);
+        if (ToLow(initial.fitMode) == ToLow(fitOpts[i])) fitIdx = i;
+    }
+    SendMessageW(s->cbFit, CB_SETCURSEL, fitIdx, 0);
 
     MkLabel(p1, hInst, L"Per-monitor rules (TV / specific ShortId):", 18, 198, 340, 20, s->fBold);
     s->lvRules = MkListView(p1, hInst, ID_RULES_LV, 18, 220, 584, 88, s->fMain);
@@ -836,15 +964,30 @@ void ShowNativeSettingsDialog(
     s->chkPause = MkCheck(p3, hInst, ID_CHK_PAUSE, L"Pause auto-switching", initial.pauseAutoSwitching, 262, 146, 330, 24, s->fMain);
     s->chkPauseFs = MkCheck(p3, hInst, ID_CHK_PAUSEFS, L"Pause video wallpapers on fullscreen apps/games", initial.pauseAnimatedOnFullscreen, 262, 176, 344, 24, s->fMain);
     s->chkTray = MkCheck(p3, hInst, ID_CHK_TRAY, L"Show system tray icon (restart to apply)", initial.showTrayIcon, 262, 206, 330, 24, s->fMain);
-    MkLabel(p3, hInst, L"Event debounce (ms):", 262, 243, 146, 20, s->fMain);
-    s->edDebounce = MkEdit(p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 414, 240, 80, 25, s->fMain, true);
-    MkLabel(p3, hInst, L"Supports images (.png/.jpg/.bmp/.webp/.gif) & muted looping videos (.mp4/.mov/.wmv/.m4v).", 18, 286, 584, 20, s->fSub);
+    MkLabel(p3, hInst, L"Event debounce (ms):", 262, 240, 146, 20, s->fMain);
+    s->edDebounce = MkEdit(p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 414, 237, 68, 24, s->fMain, true);
 
-    // Bottom action bar
-    MkBtn(s->hwnd, hInst, ID_BTN_FOLDER, L"Open Folder", 20, 478, 116, 34, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_LOG, L"Open Log", 144, 478, 96, 34, s->fMain);
+    MkLabel(p3, hInst, L"Slideshow (min, 0=off):", 18, 256, 148, 20, s->fBold);
+    s->edSlideMin = MkEdit(p3, hInst, ID_SLIDE_MIN, std::to_wstring(initial.slideshowMinutes), 170, 253, 56, 24, s->fMain, true);
+    s->chkSlideShuf = MkCheck(p3, hInst, ID_SLIDE_SHUF, L"Shuffle Photos\\", initial.slideshowShuffle, 262, 268, 160, 22, s->fMain);
+
+    MkLabel(p3, hInst, L"Save current setup as profile:", 18, 294, 220, 20, s->fBold);
+    s->cbProfile = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL, 18, 316, 260, 200, p3, (HMENU)ID_PROF_COMBO, hInst, nullptr);
+    SendMessageW(s->cbProfile, WM_SETFONT, (WPARAM)s->fMain, TRUE);
+    for (const auto& pr : initial.profiles) SendMessageW(s->cbProfile, CB_ADDSTRING, 0, (LPARAM)pr.name.c_str());
+    MkBtn(p3, hInst, ID_PROF_SAVE, L"Save Profile", 288, 315, 110, 27, s->fMain);
+    MkBtn(p3, hInst, ID_PROF_DEL, L"Delete Profile", 406, 315, 110, 27, s->fMain);
+
+    // Bottom action bar (includes Export / Import portable config JSON!)
+    MkBtn(s->hwnd, hInst, ID_BTN_FOLDER, L"Folder", 20, 478, 72, 34, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_LOG, L"Log", 98, 478, 56, 34, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_EXPORT, L"Export...", 160, 478, 80, 34, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_IMPORT, L"Import...", 246, 478, 80, 34, s->fMain);
     MkBtn(s->hwnd, hInst, ID_BTN_CANCEL, L"Cancel", 420, 478, 100, 34, s->fMain);
     MkBtn(s->hwnd, hInst, ID_BTN_SAVE, L"Save && Apply", 530, 478, 110, 34, s->fBold);
+
+    // Enable Drag-and-Drop onto Settings window
+    DragAcceptFiles(s->hwnd, TRUE);
 
     // Load crisp WIC thumbnails in ~5 ms total!
     RefreshThumb(s, s->thumbMain, s->bmpMain, s->vidMain, initial.mainWallpaper, 62, 34);

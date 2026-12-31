@@ -61,6 +61,10 @@ public:
     virtual HRESULT STDMETHODCALLTYPE GetMonitorDevicePathAt(UINT monitorIndex, LPWSTR* monitorID) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetMonitorDevicePathCount(UINT* count) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetMonitorRECT(LPCWSTR monitorID, RECT* displayRect) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetBackgroundColor(COLORREF color) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetBackgroundColor(COLORREF* color) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPosition(int position) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPosition(int* position) = 0;
 };
 
 static const CLSID CLSID_WS_DesktopWallpaper = { 0xC2CF3110, 0x460E, 0x4FC1, { 0xB9, 0xD0, 0x8A, 0x1C, 0x0C, 0x9C, 0xC4, 0xBD } };
@@ -79,6 +83,7 @@ static const UINT_PTR TIMER_DEBOUNCE = 1;
 static const UINT_PTR TIMER_SETTLE = 2;
 static const UINT_PTR TIMER_IDENTIFY = 3;
 static const UINT_PTR TIMER_TRIM = 4;
+static const UINT_PTR TIMER_SLIDESHOW = 5;
 
 enum MenuCmd {
     CMD_SETTINGS = 1001,
@@ -91,6 +96,7 @@ enum MenuCmd {
     CMD_EXIT = 1008,
     CMD_MONITOR_BASE = 2000,
     CMD_MAINWP_BASE = 3000,
+    CMD_PROFILE_BASE = 4000,
 };
 
 // ------------------------------------------------------------
@@ -440,6 +446,9 @@ struct Config {
     bool showTrayIcon = true;
     int debounceMs = 150;
     int logMaxBytes = 1048576;
+    std::wstring fitMode = L"Fill";
+    int slideshowMinutes = 0;
+    bool slideshowShuffle = true;
     std::wstring fallbackWallpaper;
     std::wstring mainWallpaper;
     std::wstring secondaryWallpaper;
@@ -448,6 +457,7 @@ struct Config {
     std::vector<TvRule> tvRules;
     std::vector<ResRule> resRules;
     std::vector<Preset> presets;
+    std::vector<SettingsProfile> profiles;
 };
 
 struct MonitorRec {
@@ -491,6 +501,8 @@ static std::wstring g_lastNetSummary = L"unknown";
 static std::map<std::wstring, std::wstring> g_lastAssignments;
 static std::vector<std::pair<std::wstring, std::wstring>> g_menuMonitors; // (label, shortId)
 static std::vector<std::wstring> g_menuMainPaths;
+static int g_slideshowIndex = 0;
+static int g_appliedFitPos = -1;
 
 static std::wstring g_pendingReason;
 static bool g_pendingRefreshNet = false;
@@ -588,6 +600,9 @@ static void LoadConfig() {
                 c.showTrayIcon = gb(L"ShowTrayIcon", true);
                 c.debounceMs = (std::max)(0, gi(L"DebounceMs", 150));
                 c.logMaxBytes = (std::max)(65536, gi(L"LogMaxBytes", 1048576));
+                c.fitMode = gs(L"FitMode", L"Fill");
+                c.slideshowMinutes = (std::max)(0, gi(L"SlideshowMinutes", 0));
+                c.slideshowShuffle = gb(L"SlideshowShuffle", true);
                 c.fallbackWallpaper = gs(L"FallbackWallpaper", c.fallbackWallpaper);
                 c.mainWallpaper = gs(L"MainWallpaper", L"");
                 c.secondaryWallpaper = gs(L"SecondaryWallpaper", L"");
@@ -619,6 +634,33 @@ static void LoadConfig() {
                     if (lb && w && lb->type == JVal::Str && w->type == JVal::Str && !lb->s.empty() && !w->s.empty()) {
                         c.presets.push_back({ lb->s, w->s });
                     }
+                }
+                for (const auto& pr : loadArr(L"Profiles")) {
+                    if (pr.type != JVal::Obj) continue;
+                    auto* nm = pr.get(L"Name");
+                    if (!nm || nm->type != JVal::Str || nm->s.empty()) continue;
+                    SettingsProfile sp;
+                    sp.name = nm->s;
+                    auto ps = [&](const wchar_t* k, const std::wstring& def) { auto* x = pr.get(k); return (x && x->type == JVal::Str) ? x->s : def; };
+                    sp.mainWallpaper = ps(L"MainWallpaper", L"");
+                    sp.secondaryWallpaper = ps(L"SecondaryWallpaper", L"");
+                    sp.preferredPrimaryId = ps(L"PreferredPrimaryId", L"");
+                    sp.fitMode = ps(L"FitMode", L"Fill");
+                    if (auto* tv = pr.get(L"TvMonitorRules"); tv && tv->type == JVal::Arr) {
+                        for (const auto& tr : tv->arr) {
+                            auto* id = tr.get(L"ShortId"); auto* wp2 = tr.get(L"Wallpaper");
+                            if (id && id->type == JVal::Str) sp.tvRules.push_back({ id->s, (wp2 && wp2->type == JVal::Str) ? wp2->s : L"" });
+                        }
+                    }
+                    if (auto* rr = pr.get(L"ResolutionRules"); rr && rr->type == JVal::Arr) {
+                        for (const auto& r2 : rr->arr) {
+                            auto* rw = r2.get(L"Width"); auto* rh = r2.get(L"Height"); auto* wp2 = r2.get(L"Wallpaper");
+                            if (rw && rh && rw->type == JVal::Num && rh->type == JVal::Num) {
+                                sp.resRules.push_back({ (int)rw->n, (int)rh->n, (wp2 && wp2->type == JVal::Str) ? wp2->s : L"" });
+                            }
+                        }
+                    }
+                    c.profiles.push_back(std::move(sp));
                 }
             }
         } else {
@@ -1178,7 +1220,15 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
         }
     }
 
-    std::wstring sig = useFb ? (L"FB|" + fbStatic + L"|" + fbReason) : L"N|";
+    // Apply global desktop wallpaper fit mode (0=Center, 2=Stretch, 3=Fit, 4=Fill, 5=Span)
+    std::wstring fm = ToLower(g_cfg.fitMode);
+    int fitPos = (fm == L"center") ? 0 : (fm == L"stretch") ? 2 : (fm == L"fit") ? 3 : (fm == L"span") ? 5 : 4;
+    if (g_dw && (forceApply || g_appliedFitPos != fitPos)) {
+        g_dw->SetPosition(fitPos);
+        g_appliedFitPos = fitPos;
+    }
+
+    std::wstring sig = useFb ? (L"FB|" + fbStatic + L"|" + fbReason) : (L"N|" + std::to_wstring(fitPos) + L"|");
     if (!useFb) {
         for (const auto& kv : assignments) sig += kv.first + L"=" + kv.second + L";";
     }
@@ -1270,6 +1320,9 @@ static void SaveFullSettings(const SettingsData& d) {
     setB(L"PauseAnimatedOnFullscreen", d.pauseAnimatedOnFullscreen);
     setB(L"ShowTrayIcon", d.showTrayIcon);
     setI(L"DebounceMs", d.debounceMs);
+    setS(L"FitMode", d.fitMode);
+    setI(L"SlideshowMinutes", d.slideshowMinutes);
+    setB(L"SlideshowShuffle", d.slideshowShuffle);
     setS(L"FallbackWallpaper", d.fallbackWallpaper);
     setS(L"MainWallpaper", d.mainWallpaper);
     setS(L"SecondaryWallpaper", d.secondaryWallpaper);
@@ -1309,6 +1362,35 @@ static void SaveFullSettings(const SettingsData& d) {
     }
     wp->set(L"MainWallpaperPresets", preArr);
 
+    JVal profArr; profArr.type = JVal::Arr;
+    for (const auto& pr : d.profiles) {
+        JVal o; o.type = JVal::Obj;
+        JVal n; n.type = JVal::Str; n.s = pr.name; o.set(L"Name", n);
+        JVal m; m.type = JVal::Str; m.s = pr.mainWallpaper; o.set(L"MainWallpaper", m);
+        JVal s; s.type = JVal::Str; s.s = pr.secondaryWallpaper; o.set(L"SecondaryWallpaper", s);
+        JVal p; p.type = JVal::Str; p.s = pr.preferredPrimaryId; o.set(L"PreferredPrimaryId", p);
+        JVal f; f.type = JVal::Str; f.s = pr.fitMode; o.set(L"FitMode", f);
+        JVal tvA; tvA.type = JVal::Arr;
+        for (const auto& r : pr.tvRules) {
+            JVal ro; ro.type = JVal::Obj;
+            JVal id; id.type = JVal::Str; id.s = r.shortId; ro.set(L"ShortId", id);
+            JVal w;  w.type = JVal::Str;  w.s = r.wallpaper; ro.set(L"Wallpaper", w);
+            tvA.arr.push_back(ro);
+        }
+        o.set(L"TvMonitorRules", tvA);
+        JVal rrA; rrA.type = JVal::Arr;
+        for (const auto& r : pr.resRules) {
+            JVal ro; ro.type = JVal::Obj;
+            JVal wv; wv.type = JVal::Num; wv.n = r.width; ro.set(L"Width", wv);
+            JVal hv; hv.type = JVal::Num; hv.n = r.height; ro.set(L"Height", hv);
+            JVal w;  w.type = JVal::Str;  w.s = r.wallpaper; ro.set(L"Wallpaper", w);
+            rrA.arr.push_back(ro);
+        }
+        o.set(L"ResolutionRules", rrA);
+        profArr.arr.push_back(o);
+    }
+    wp->set(L"Profiles", profArr);
+
     std::string out;
     JsonSerialize(g_rawRoot, out, 0);
     out += "\n";
@@ -1323,8 +1405,57 @@ static void SaveFullSettings(const SettingsData& d) {
     LoadConfig();
 }
 
+static void SyncSlideshowTimer() {
+    KillTimer(g_hwnd, TIMER_SLIDESHOW);
+    if (g_cfg.slideshowMinutes > 0) {
+        UINT ms = (UINT)(std::min)(g_cfg.slideshowMinutes, 1440) * 60000U;
+        SetTimer(g_hwnd, TIMER_SLIDESHOW, ms, nullptr);
+    }
+}
+
+static void AdvanceSlideshow() {
+    if (g_cfg.pauseAutoSwitching || g_cfg.forceFallback || g_lastUseFallback) return;
+    std::wstring photosDir = g_rootDir + L"\\Photos";
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = FindFirstFileW((photosDir + L"\\*").c_str(), &fd);
+    std::vector<std::wstring> files;
+    if (hFind != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && IsWallpaperExt(fd.cFileName)) {
+                files.push_back(L"Photos\\" + std::wstring(fd.cFileName));
+            }
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+    if (files.size() < 2) return;
+    std::sort(files.begin(), files.end());
+    int nextIdx = (g_slideshowIndex + 1) % (int)files.size();
+    if (g_cfg.slideshowShuffle) {
+        nextIdx = (int)((GetTickCount64() / 7 + (ULONGLONG)g_slideshowIndex) % files.size());
+        if (ToLower(files[nextIdx]) == ToLower(g_cfg.mainWallpaper)) nextIdx = (nextIdx + 1) % (int)files.size();
+    }
+    g_slideshowIndex = nextIdx;
+    g_cfg.mainWallpaper = files[nextIdx];
+    SaveConfigString(L"MainWallpaper", g_cfg.mainWallpaper);
+    ApplyWallpapers(L"Slideshow", false, true);
+}
+
+static void OnConfigImportedCallback(const std::wstring& importedPath) {
+    if (FileExistsW(importedPath)) {
+        std::wstring tmp = g_configPath + L".tmp";
+        if (CopyFileW(importedPath.c_str(), tmp.c_str(), FALSE)) {
+            MoveFileExW(tmp.c_str(), g_configPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+            LoadConfig();
+            SyncSlideshowTimer();
+            WriteLog(L"Configuration imported from: " + importedPath);
+            ApplyWallpapers(L"Config imported", true, true);
+        }
+    }
+}
+
 static void OnSettingsSavedCallback(const SettingsData& updated) {
     SaveFullSettings(updated);
+    SyncSlideshowTimer();
     WriteLog(L"Settings saved from native UI.");
     ApplyWallpapers(L"Settings UI saved", true, true);
 }
@@ -1341,6 +1472,9 @@ static void LaunchSettingsUi() {
     init.pauseAnimatedOnFullscreen = g_cfg.pauseAnimatedOnFullscreen;
     init.showTrayIcon = g_cfg.showTrayIcon;
     init.debounceMs = g_cfg.debounceMs;
+    init.fitMode = g_cfg.fitMode;
+    init.slideshowMinutes = g_cfg.slideshowMinutes;
+    init.slideshowShuffle = g_cfg.slideshowShuffle;
     init.fallbackWallpaper = g_cfg.fallbackWallpaper;
     init.mainWallpaper = g_cfg.mainWallpaper;
     init.secondaryWallpaper = g_cfg.secondaryWallpaper;
@@ -1348,6 +1482,7 @@ static void LaunchSettingsUi() {
     for (const auto& r : g_cfg.tvRules) init.tvRules.push_back({ r.shortId, r.wallpaper });
     for (const auto& r : g_cfg.resRules) init.resRules.push_back({ r.width, r.height, r.wallpaper });
     for (const auto& p : g_cfg.presets) init.presets.push_back({ p.label, p.wallpaper });
+    init.profiles = g_cfg.profiles;
 
     std::vector<SettingsMonitorItem> items;
     auto mons = GetMonitors();
@@ -1357,7 +1492,7 @@ static void LaunchSettingsUi() {
         items.push_back({ m.shortId, lbl });
     }
 
-    ShowNativeSettingsDialog(nullptr, g_hInst, g_rootDir, g_logPath, g_iconPath, items, init, ShowIdentifyOverlays, OnSettingsSavedCallback);
+    ShowNativeSettingsDialog(nullptr, g_hInst, g_rootDir, g_configPath, g_logPath, g_iconPath, items, init, ShowIdentifyOverlays, OnSettingsSavedCallback, OnConfigImportedCallback);
 }
 
 // ------------------------------------------------------------
@@ -1427,6 +1562,15 @@ static void ShowTrayMenu() {
         }
     }
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)wpSub, L"Main monitor wallpaper");
+
+    if (!g_cfg.profiles.empty()) {
+        HMENU profSub = CreatePopupMenu();
+        for (size_t i = 0; i < g_cfg.profiles.size() && i < 64; ++i) {
+            AppendMenuW(profSub, MF_STRING, CMD_PROFILE_BASE + (UINT)i, EscapeMenuAmp(g_cfg.profiles[i].name).c_str());
+        }
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)profSub, L"Profiles");
+    }
+
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CMD_UPDATES, L"Check for updates...");
     AppendMenuW(menu, MF_STRING, CMD_EXIT, L"Exit WallShift");
@@ -1479,6 +1623,29 @@ static void ShowTrayMenu() {
         SaveConfigString(L"MainWallpaper", saved);
         WriteLog(L"Main monitor wallpaper set from tray menu: " + saved);
         ApplyWallpapers(L"Main wallpaper changed from tray", false, true);
+    } else if (cmd >= CMD_PROFILE_BASE && cmd < CMD_PROFILE_BASE + g_cfg.profiles.size()) {
+        const auto& pr = g_cfg.profiles[cmd - CMD_PROFILE_BASE];
+        SettingsData sd;
+        sd.autoFallback = g_cfg.autoFallback;
+        sd.forceFallback = g_cfg.forceFallback;
+        sd.pauseAutoSwitching = g_cfg.pauseAutoSwitching;
+        sd.pauseAnimatedOnFullscreen = g_cfg.pauseAnimatedOnFullscreen;
+        sd.showTrayIcon = g_cfg.showTrayIcon;
+        sd.debounceMs = g_cfg.debounceMs;
+        sd.slideshowMinutes = g_cfg.slideshowMinutes;
+        sd.slideshowShuffle = g_cfg.slideshowShuffle;
+        sd.fallbackWallpaper = g_cfg.fallbackWallpaper;
+        sd.mainWallpaper = pr.mainWallpaper;
+        sd.secondaryWallpaper = pr.secondaryWallpaper;
+        sd.preferredPrimaryId = pr.preferredPrimaryId;
+        sd.fitMode = pr.fitMode;
+        for (const auto& r : pr.tvRules) sd.tvRules.push_back(r);
+        for (const auto& r : pr.resRules) sd.resRules.push_back(r);
+        for (const auto& p : g_cfg.presets) sd.presets.push_back({ p.label, p.wallpaper });
+        sd.profiles = g_cfg.profiles;
+        SaveFullSettings(sd);
+        WriteLog(L"Switched to profile: " + pr.name);
+        ApplyWallpapers(L"Profile: " + pr.name, false, true);
     }
 }
 
@@ -1601,6 +1768,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == TIMER_TRIM) {
             KillTimer(hwnd, TIMER_TRIM);
             TrimMemory();
+        } else if (wp == TIMER_SLIDESHOW) {
+            AdvanceSlideshow();
         }
         return 0;
     case WM_DESTROY:
@@ -1687,6 +1856,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
 
     WriteLog(L"Native WallShift watcher started (debounce: " + std::to_wstring(g_cfg.debounceMs) + L" ms).");
     ApplyWallpapers(L"Startup", true, true);
+    SyncSlideshowTimer();
     if (openSettingsArg) LaunchSettingsUi();
 
     MSG msg;

@@ -44,6 +44,7 @@ class WallShiftTray:
         on_identify: Callable[[], None],
         on_select_main: Callable[[str], None],
         on_quit: Callable[[], None],
+        on_select_profile: Callable[[str], None] | None = None,
     ):
         self.Gtk, self.AI = _load_indicator_modules()
         self.available = self.Gtk is not None and self.AI is not None
@@ -59,6 +60,7 @@ class WallShiftTray:
         self.on_toggle_icons = on_toggle_icons
         self.on_identify = on_identify
         self.on_select_main = on_select_main
+        self.on_select_profile = on_select_profile
         self.on_quit = on_quit
 
         icon_name = "preferences-desktop-wallpaper"
@@ -170,6 +172,17 @@ class WallShiftTray:
                 main_sub.append(item)
         main_root.set_submenu(main_sub)
         menu.append(main_root)
+
+        profiles: list[str] = state.get("profiles", [])
+        if profiles and self.on_select_profile is not None:
+            prof_root = Gtk.MenuItem(label="Profiles")
+            prof_sub = Gtk.Menu()
+            for pname in profiles:
+                pitem = Gtk.MenuItem(label=pname)
+                pitem.connect("activate", lambda _w, nm=pname: self.on_select_profile(nm))
+                prof_sub.append(pitem)
+            prof_root.set_submenu(prof_sub)
+            menu.append(prof_root)
 
         menu.append(Gtk.SeparatorMenuItem())
 

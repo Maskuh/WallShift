@@ -25,6 +25,7 @@ import argparse
 import dataclasses
 import json
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -36,7 +37,16 @@ from typing import Any
 
 ANIMATED_EXTS = {".mp4", ".mov", ".wmv", ".m4v", ".gif"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+FIT_MODES = ("Fill", "Fit", "Stretch", "Center", "Span")
 DEFAULT_LOG_MAX_BYTES = 1048576
+
+
+def normalize_fit_mode(value: Any) -> str:
+    txt = str(value or "Fill").strip().lower()
+    for mode in FIT_MODES:
+        if mode.lower() == txt:
+            return mode
+    return "Fill"
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
@@ -121,6 +131,9 @@ def default_config() -> dict[str, Any]:
         "ForceFallbackWallpaper": False,
         "PauseAutoSwitching": False,
         "PauseAnimatedOnFullscreen": True,
+        "FitMode": "Fill",
+        "SlideshowMinutes": 0,
+        "SlideshowShuffle": True,
         "FallbackWallpaper": find_default_linux_fallback(),
         "MainWallpaper": "",
         "SecondaryWallpaper": "",
@@ -129,6 +142,7 @@ def default_config() -> dict[str, Any]:
         "TvMonitorRules": [],
         "ResolutionRules": [],
         "MainWallpaperPresets": [],
+        "Profiles": [],
         "DebounceMs": 150,
         "ShowTrayIcon": True,
         "LogMaxBytes": DEFAULT_LOG_MAX_BYTES,
@@ -157,12 +171,18 @@ def load_config(config_path: Path, logger: Logger) -> dict[str, Any]:
                 if v is not None:
                     cfg[k] = v
         # Normalize single-object rules exported by PowerShell 5.1 ConvertTo-Json
-        for list_key in ("TvMonitorRules", "ResolutionRules", "MainWallpaperPresets", "KnownSecondaryIds"):
+        for list_key in ("TvMonitorRules", "ResolutionRules", "MainWallpaperPresets", "Profiles", "KnownSecondaryIds"):
             val = cfg.get(list_key)
             if isinstance(val, dict):
                 cfg[list_key] = [val]
             elif not isinstance(val, list):
                 cfg[list_key] = []
+        cfg["FitMode"] = normalize_fit_mode(cfg.get("FitMode", "Fill"))
+        try:
+            cfg["SlideshowMinutes"] = max(0, int(cfg.get("SlideshowMinutes", 0) or 0))
+        except Exception:
+            cfg["SlideshowMinutes"] = 0
+        cfg["SlideshowShuffle"] = bool(cfg.get("SlideshowShuffle", True))
     except Exception as exc:
         logger.write(f"WARNING: Invalid config {config_path} ({exc}); using defaults.")
     return cfg
@@ -814,14 +834,28 @@ def _set_gnome_uri(uri: str, options: str) -> None:
     subprocess.run(["gsettings", "set", "org.gnome.desktop.background", "picture-options", options], check=False)
 
 
-def _apply_gnome(monitors: list[Monitor], assignments: dict[str, str], static_fallback: str, base_dir: Path) -> None:
+def _apply_gnome(
+    monitors: list[Monitor],
+    assignments: dict[str, str],
+    static_fallback: str,
+    base_dir: Path,
+    fit_mode: str = "Fill",
+) -> None:
     if not monitors:
         return
+    mode = normalize_fit_mode(fit_mode)
+    gnome_opt_map = {
+        "Fill": "zoom",
+        "Fit": "scaled",
+        "Stretch": "stretched",
+        "Center": "centered",
+        "Span": "spanned",
+    }
     if len(monitors) == 1:
         wp = assignments.get(monitors[0].connector, static_fallback)
         if wp and os.path.isfile(wp):
             uri = Path(wp).resolve().as_uri()
-            _set_gnome_uri(uri, "zoom")
+            _set_gnome_uri(uri, gnome_opt_map.get(mode, "zoom"))
         return
 
     # Multi-monitor GNOME requires one composite spanned image
@@ -834,16 +868,36 @@ def _apply_gnome(monitors: list[Monitor], assignments: dict[str, str], static_fa
     canvas_h = max(1, max_y - min_y)
 
     canvas = Image.new("RGB", (canvas_w, canvas_h), (16, 18, 25))
-    for m in monitors:
-        wp = assignments.get(m.connector, static_fallback)
-        if not wp or not os.path.isfile(wp):
-            continue
-        try:
-            with Image.open(wp) as src:
-                tile = ImageOps.fit(src.convert("RGB"), (m.phys_width, m.phys_height), method=Image.Resampling.LANCZOS)
-                canvas.paste(tile, (m.x - min_x, m.y - min_y))
-        except Exception:
-            pass
+    if mode == "Span":
+        primary = next((m for m in monitors if m.is_primary), monitors[0])
+        wp = assignments.get(primary.connector, static_fallback)
+        if wp and os.path.isfile(wp):
+            try:
+                with Image.open(wp) as src:
+                    canvas = ImageOps.fit(src.convert("RGB"), (canvas_w, canvas_h), method=Image.Resampling.LANCZOS)
+            except Exception:
+                pass
+    else:
+        for m in monitors:
+            wp = assignments.get(m.connector, static_fallback)
+            if not wp or not os.path.isfile(wp):
+                continue
+            try:
+                with Image.open(wp) as src:
+                    img = src.convert("RGB")
+                    tw, th = m.phys_width, m.phys_height
+                    if mode == "Fit":
+                        tile = ImageOps.pad(img, (tw, th), method=Image.Resampling.LANCZOS, color=(16, 18, 25))
+                    elif mode == "Stretch":
+                        tile = img.resize((tw, th), resample=Image.Resampling.LANCZOS)
+                    elif mode == "Center":
+                        tile = Image.new("RGB", (tw, th), (16, 18, 25))
+                        tile.paste(img, ((tw - img.width) // 2, (th - img.height) // 2))
+                    else:
+                        tile = ImageOps.fit(img, (tw, th), method=Image.Resampling.LANCZOS)
+                    canvas.paste(tile, (m.x - min_x, m.y - min_y))
+            except Exception:
+                pass
 
     cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "wallshift"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -864,7 +918,9 @@ def _kill_swaybg_for_output(connector: str) -> None:
     )
 
 
-def _apply_sway(monitors: list[Monitor], assignments: dict[str, str]) -> None:
+def _apply_sway(monitors: list[Monitor], assignments: dict[str, str], fit_mode: str = "Fill") -> None:
+    mode_map = {"Fill": "fill", "Fit": "fit", "Stretch": "stretch", "Center": "center", "Span": "fill"}
+    sway_mode = mode_map.get(normalize_fit_mode(fit_mode), "fill")
     if shutil.which("swaybg"):
         for m in monitors:
             wp = assignments.get(m.connector)
@@ -873,7 +929,7 @@ def _apply_sway(monitors: list[Monitor], assignments: dict[str, str]) -> None:
                 # Direct exec with argv bypasses Sway's command parser completely,
                 # so '&', spaces, quotes, and any valid filename work reliably.
                 subprocess.Popen(
-                    ["swaybg", "-o", m.connector, "-i", wp, "-m", "fill"],
+                    ["swaybg", "-o", m.connector, "-i", wp, "-m", sway_mode],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
@@ -885,7 +941,7 @@ def _apply_sway(monitors: list[Monitor], assignments: dict[str, str]) -> None:
         wp = assignments.get(m.connector)
         if wp and os.path.isfile(wp):
             safe_wp = wp.replace("\\", "\\\\").replace("'", "'\\''")
-            subprocess.run(["swaymsg", "--", "output", m.connector, "bg", f"'{safe_wp}'", "fill"], check=False)
+            subprocess.run(["swaymsg", "--", "output", m.connector, "bg", f"'{safe_wp}'", sway_mode], check=False)
 
 
 def _apply_hyprland(monitors: list[Monitor], assignments: dict[str, str]) -> None:
@@ -917,11 +973,13 @@ def _apply_kde(monitors: list[Monitor], assignments: dict[str, str]) -> None:
     subprocess.run([qdbus, "org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell.evaluateScript", "\n".join(lines)], check=False)
 
 
-def _apply_x11(monitors: list[Monitor], assignments: dict[str, str]) -> None:
+def _apply_x11(monitors: list[Monitor], assignments: dict[str, str], fit_mode: str = "Fill") -> None:
     if shutil.which("feh"):
+        flag_map = {"Fill": "--bg-fill", "Fit": "--bg-max", "Stretch": "--bg-scale", "Center": "--bg-center", "Span": "--bg-fill"}
+        flag = flag_map.get(normalize_fit_mode(fit_mode), "--bg-fill")
         files = [assignments[m.connector] for m in monitors if assignments.get(m.connector)]
         if files:
-            subprocess.run(["feh", "--no-fehbg", "--bg-fill", *files], check=False)
+            subprocess.run(["feh", "--no-fehbg", flag, *files], check=False)
 
 
 # ------------------------------------------------------------
@@ -1226,6 +1284,8 @@ class WallShiftLinux:
         self.last_summary = ""
         self.last_use_fallback = False
         self.tray: Any = None
+        self._slideshow_index = 0
+        self._sync_slideshow_cb: Any = None
 
     def get_icon_path(self) -> str:
         for cand in (
@@ -1263,9 +1323,70 @@ class WallShiftLinux:
             "icons_supported": _detect_icon_schema() is not None,
             "monitors": mon_lines,
             "presets": presets,
+            "profiles": [
+                str(p["Name"])
+                for p in cfg.get("Profiles", [])
+                if isinstance(p, dict) and p.get("Name")
+            ],
             "photos_dir": str(self.base_dir / "Photos"),
             "current_main": resolve_asset_path(self.base_dir, str(cfg.get("MainWallpaper", ""))),
         }
+
+    def _apply_profile(self, name: str, daemon_mode: bool = True) -> None:
+        cfg = load_config(self.config_path, self.logger)
+        for pr in cfg.get("Profiles", []):
+            if isinstance(pr, dict) and str(pr.get("Name", "")).strip() == name:
+                cfg["MainWallpaper"] = str(pr.get("MainWallpaper", ""))
+                cfg["SecondaryWallpaper"] = str(pr.get("SecondaryWallpaper", ""))
+                cfg["PreferredPrimaryId"] = str(pr.get("PreferredPrimaryId", ""))
+                cfg["FitMode"] = normalize_fit_mode(pr.get("FitMode", "Fill"))
+                if isinstance(pr.get("TvMonitorRules"), list):
+                    cfg["TvMonitorRules"] = pr["TvMonitorRules"]
+                if isinstance(pr.get("ResolutionRules"), list):
+                    cfg["ResolutionRules"] = pr["ResolutionRules"]
+                save_config(self.config_path, cfg)
+                self.logger.write(f"Switched to profile: {name}")
+                self.apply(reason=f"Profile: {name}", force=True, daemon_mode=daemon_mode)
+                return
+
+    def _advance_slideshow(self, daemon_mode: bool = True) -> None:
+        cfg = load_config(self.config_path, self.logger)
+        if bool(cfg.get("PauseAutoSwitching", False)):
+            return
+        if bool(cfg.get("ForceFallbackWallpaper", False)):
+            return
+        if bool(cfg.get("AutoFallbackOnUntrustedNetwork", True)):
+            net = check_network_state()
+            if net.get("use_fallback"):
+                return
+        photos_dir = self.base_dir / "Photos"
+        if not photos_dir.is_dir():
+            return
+        exts = IMAGE_EXTS | ANIMATED_EXTS
+        files = sorted(
+            [f for f in photos_dir.iterdir() if f.is_file() and f.suffix.lower() in exts],
+            key=lambda x: x.name.lower(),
+        )
+        if len(files) < 2:
+            return
+        cur_main = resolve_asset_path(self.base_dir, str(cfg.get("MainWallpaper", "")))
+        if bool(cfg.get("SlideshowShuffle", True)):
+            candidates = [f for f in files if str(f.resolve()) != cur_main]
+            chosen = random.choice(candidates or files)
+        else:
+            self._slideshow_index = self._slideshow_index % len(files)
+            chosen = files[self._slideshow_index]
+            if str(chosen.resolve()) == cur_main:
+                self._slideshow_index = (self._slideshow_index + 1) % len(files)
+                chosen = files[self._slideshow_index]
+            self._slideshow_index = (self._slideshow_index + 1) % len(files)
+        try:
+            saved = str(chosen.resolve().relative_to(self.base_dir.resolve()))
+        except Exception:
+            saved = str(chosen.resolve())
+        cfg["MainWallpaper"] = saved
+        save_config(self.config_path, cfg)
+        self.apply(reason="Slideshow", force=True, daemon_mode=daemon_mode)
 
     def _detected_monitor_entries(self) -> list[tuple[str, str]]:
         mons = get_monitors(self.backend)
@@ -1299,7 +1420,17 @@ class WallShiftLinux:
         def _on_save(updated: dict[str, Any]) -> None:
             save_config(self.config_path, updated)
             self.logger.write("Settings saved from UI.")
+            if self._sync_slideshow_cb is not None:
+                self._sync_slideshow_cb()
             self.apply(reason="Settings UI saved", force=True, daemon_mode=not standalone)
+            if self.tray is not None:
+                self.tray.rebuild_menu()
+
+        def _on_imported(imported_path: str) -> None:
+            self.logger.write(f"Configuration imported from: {imported_path}")
+            if self._sync_slideshow_cb is not None:
+                self._sync_slideshow_cb()
+            self.apply(reason="Config imported", force=True, daemon_mode=not standalone)
             if self.tray is not None:
                 self.tray.rebuild_menu()
 
@@ -1308,8 +1439,10 @@ class WallShiftLinux:
             current_cfg=cfg,
             detected_monitors=detected,
             icon_path=self.get_icon_path(),
+            config_path=self.config_path,
             on_save=None if standalone else _on_save,
             on_identify=lambda: self.identify_monitors(use_main_loop=False),
+            on_imported=None if standalone else _on_imported,
         )
 
     def apply(self, reason: str = "Manual", force: bool = False, daemon_mode: bool = False) -> dict[str, Any]:
@@ -1342,10 +1475,11 @@ class WallShiftLinux:
             if conn not in active_animated:
                 self.animated.stop(conn)
 
+        fit_mode = normalize_fit_mode(cfg.get("FitMode", "Fill"))
         sig = (
-            f"FB|{fb_static}|{fb_reason}"
+            f"FB|{fit_mode}|{fb_static}|{fb_reason}"
             if use_fb
-            else "N|" + ";".join(f"{m.connector}={raw_assignments.get(m.connector, '')}" for m in sorted(monitors, key=lambda x: x.connector))
+            else f"N|{fit_mode}|" + ";".join(f"{m.connector}={raw_assignments.get(m.connector, '')}" for m in sorted(monitors, key=lambda x: x.connector))
         )
         summary = (
             f"ALL={Path(fb_static).name}"
@@ -1357,15 +1491,15 @@ class WallShiftLinux:
             return {"applied": False, "summary": summary, "use_fallback": use_fb}
 
         if self.backend == "gnome":
-            _apply_gnome(monitors, static_assignments, fb_static, self.base_dir)
+            _apply_gnome(monitors, static_assignments, fb_static, self.base_dir, fit_mode=fit_mode)
         elif self.backend == "sway":
-            _apply_sway(monitors, static_assignments)
+            _apply_sway(monitors, static_assignments, fit_mode=fit_mode)
         elif self.backend == "hyprland":
             _apply_hyprland(monitors, static_assignments)
         elif self.backend == "kde":
             _apply_kde(monitors, static_assignments)
         else:
-            _apply_x11(monitors, static_assignments)
+            _apply_x11(monitors, static_assignments, fit_mode=fit_mode)
 
         ms = int((time.monotonic() - t0) * 1000)
         mode = "Fallback" if use_fb else "Normal"
@@ -1399,6 +1533,8 @@ class WallShiftLinux:
             def _fire() -> bool:
                 pending_id[0] = None
                 try:
+                    if self._sync_slideshow_cb is not None:
+                        self._sync_slideshow_cb()
                     self.apply(reason=pending_reason[0], daemon_mode=True)
                 except Exception as exc:
                     self.logger.write(f"ERROR ({pending_reason[0]}): {exc}")
@@ -1507,6 +1643,32 @@ class WallShiftLinux:
 
         fs_timer_id = GLib.timeout_add(1500, _fs_tick)
 
+        # Slideshow timer (rescheduled automatically whenever config changes)
+        slideshow_timer_id: list[int | None] = [None]
+        slideshow_minutes_active: list[int] = [-1]
+
+        def sync_slideshow_timer() -> None:
+            cur_cfg = load_config(self.config_path, self.logger)
+            mins = max(0, int(cur_cfg.get("SlideshowMinutes", 0) or 0))
+            if mins == slideshow_minutes_active[0]:
+                return
+            slideshow_minutes_active[0] = mins
+            if slideshow_timer_id[0] is not None:
+                GLib.source_remove(slideshow_timer_id[0])
+                slideshow_timer_id[0] = None
+            if mins > 0:
+                def _ss_tick() -> bool:
+                    try:
+                        self._advance_slideshow(daemon_mode=True)
+                    except Exception as exc:
+                        self.logger.write(f"ERROR (Slideshow): {exc}")
+                    return True
+
+                slideshow_timer_id[0] = GLib.timeout_add_seconds(mins * 60, _ss_tick)
+
+        self._sync_slideshow_cb = sync_slideshow_timer
+        sync_slideshow_timer()
+
         self.logger.write(f"WallShift Linux daemon started (backend={self.backend}, debounce={debounce_ms} ms).")
         self.apply(reason="Startup", force=True, daemon_mode=True)
 
@@ -1561,6 +1723,7 @@ class WallShiftLinux:
                     on_toggle_icons=_toggle_icons,
                     on_identify=lambda: self.identify_monitors(use_main_loop=False),
                     on_select_main=_set_main,
+                    on_select_profile=lambda name: self._apply_profile(name, daemon_mode=True),
                     on_quit=_stop,
                 )
                 if self.tray.available:
@@ -1589,6 +1752,12 @@ class WallShiftLinux:
             _ = file_monitor
             _ = photos_monitor
             _ = fs_timer_id
+            if slideshow_timer_id[0] is not None:
+                try:
+                    GLib.source_remove(slideshow_timer_id[0])
+                except Exception:
+                    pass
+            self._sync_slideshow_cb = None
             self.logger.write("WallShift Linux daemon stopped.")
         return 0
 

@@ -6,10 +6,12 @@ Mirrors the Windows WallShift Settings window (Displays, Presets & Resolutions, 
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote, urlparse
 
 DARK_CSS = b"""
 window, dialog {
@@ -130,8 +132,10 @@ def open_settings_dialog(
     current_cfg: dict[str, Any],
     detected_monitors: list[Any],
     icon_path: str = "",
+    config_path: Path | None = None,
     on_save: Callable[[dict[str, Any]], None] | None = None,
     on_identify: Callable[[], None] | None = None,
+    on_imported: Callable[[str], None] | None = None,
 ) -> dict[str, Any] | None:
     import gi
     gi.require_version("Gtk", "3.0")
@@ -255,6 +259,34 @@ def open_settings_dialog(
                 pass
         img_widget.clear()
 
+    def _extract_dropped_path(selection_data: Any) -> str:
+        try:
+            uris = selection_data.get_uris()
+            if uris:
+                parsed = urlparse(uris[0])
+                if parsed.scheme == "file":
+                    return unquote(parsed.path)
+            raw = (selection_data.get_text() or "").strip()
+            if raw:
+                first = raw.splitlines()[0].strip()
+                if first.startswith("file://"):
+                    return unquote(urlparse(first).path)
+                return first
+        except Exception:
+            pass
+        return ""
+
+    def attach_file_drop(widget: Gtk.Widget, on_path: Callable[[str], None]) -> None:
+        targets = [Gtk.TargetEntry.new("text/uri-list", 0, 0)]
+        widget.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.COPY)
+
+        def _on_drag_data(_w: Any, _ctx: Any, _x: int, _y: int, data: Any, _info: int, _t: int) -> None:
+            dropped = _extract_dropped_path(data)
+            if dropped and os.path.isfile(dropped):
+                on_path(dropped)
+
+        widget.connect("drag-data-received", _on_drag_data)
+
     def make_entry_browse(initial: str, with_thumb: bool = False) -> tuple[Gtk.Box, Gtk.Entry]:
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         entry = Gtk.Entry()
@@ -266,6 +298,9 @@ def open_settings_dialog(
             row.pack_start(tbox, False, False, 0)
             entry.connect("changed", lambda *_a: set_thumb(thumb_img, entry.get_text(), 80, 44))
             set_thumb(thumb_img, initial, 80, 44)
+            attach_file_drop(tbox, lambda p: entry.set_text(_to_relative(base_dir, p)))
+
+        attach_file_drop(entry, lambda p: entry.set_text(_to_relative(base_dir, p)))
 
         def _on_browse(*_a: Any) -> None:
             p = browse_media(_resolve_display_path(base_dir, entry.get_text()))
@@ -305,8 +340,8 @@ def open_settings_dialog(
     row_sec, ent_sec = make_entry_browse(str(current_cfg.get("SecondaryWallpaper", "")), with_thumb=True)
     tab_displays.pack_start(row_sec, False, False, 0)
 
-    tab_displays.pack_start(make_label("Preferred primary monitor (optional):", bold=True), False, False, 2)
-    pref_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    tab_displays.pack_start(make_label("Preferred primary monitor & fit mode:", bold=True), False, False, 2)
+    pref_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     cmb_pref = Gtk.ComboBoxText()
     cmb_pref.append_text("(Auto)")
     for _rid, lbl_txt in mon_entries:
@@ -320,15 +355,23 @@ def open_settings_dialog(
             cmb_pref.set_active(1 + mon_raw_ids.index(cur_pref))
     else:
         cmb_pref.set_active(0)
-    cmb_pref.set_size_request(190, -1)
+    cmb_pref.set_size_request(165, -1)
     pref_row.pack_start(cmb_pref, False, False, 0)
+
+    fit_modes = ["Fill", "Fit", "Stretch", "Center", "Span"]
+    cmb_fit = Gtk.ComboBoxText()
+    for fm in fit_modes:
+        cmb_fit.append_text(fm)
+    cur_fit = str(current_cfg.get("FitMode", "Fill") or "Fill").strip()
+    fit_idx = next((i for i, fm in enumerate(fit_modes) if fm.lower() == cur_fit.lower()), 0)
+    cmb_fit.set_active(fit_idx)
+    pref_row.pack_start(make_label("Fit:", "muted"), False, False, 0)
+    pref_row.pack_start(cmb_fit, False, False, 0)
+
     if on_identify is not None:
         btn_identify = Gtk.Button(label="Identify Monitors")
         btn_identify.connect("clicked", lambda *_a: on_identify())
         pref_row.pack_start(btn_identify, False, False, 0)
-    lbl_det = make_label("Shows ID & resolution.", "muted")
-    lbl_det.set_line_wrap(True)
-    pref_row.pack_start(lbl_det, True, True, 0)
     tab_displays.pack_start(pref_row, False, False, 0)
 
     tab_displays.pack_start(make_label("Per-monitor rules (TV / specific ShortId):", bold=True), False, False, 2)
@@ -358,7 +401,8 @@ def open_settings_dialog(
             cmb_rule_id.append_text(row[0])
             rule_ids_seen.add(row[0])
     ent_rule_wp = Gtk.Entry()
-    ent_rule_wp.set_placeholder_text("Wallpaper path...")
+    ent_rule_wp.set_placeholder_text("Wallpaper path (or drop file)...")
+    attach_file_drop(ent_rule_wp, lambda p: ent_rule_wp.set_text(_to_relative(base_dir, p)))
     btn_rule_br = Gtk.Button(label="...")
     btn_rule_add = Gtk.Button(label="Add")
     btn_rule_del = Gtk.Button(label="Remove")
@@ -527,6 +571,7 @@ def open_settings_dialog(
         cmb_fb.set_active(0)
     btn_fb_br = Gtk.Button(label="Browse...")
     btn_fb_br.connect("clicked", lambda *_a: (p := browse_media(cmb_fb.get_child().get_text())) and cmb_fb.get_child().set_text(p))
+    attach_file_drop(cmb_fb.get_child(), lambda p: cmb_fb.get_child().set_text(p))
     fb_row.pack_start(cmb_fb, True, True, 0)
     fb_row.pack_start(btn_fb_br, False, False, 0)
     tab_fb.pack_start(fb_row, False, False, 0)
@@ -537,6 +582,7 @@ def open_settings_dialog(
     prev_frame.set_size_request(240, 135)
     img_prev = Gtk.Image()
     prev_frame.pack_start(img_prev, True, True, 0)
+    attach_file_drop(prev_frame, lambda p: cmb_fb.get_child().set_text(p))
     mid_row.pack_start(prev_frame, False, False, 0)
 
     def _update_preview(*_a: Any) -> None:
@@ -572,9 +618,83 @@ def open_settings_dialog(
     mid_row.pack_start(toggles, True, True, 0)
     tab_fb.pack_start(mid_row, False, False, 4)
 
+    ss_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    ss_row.pack_start(make_label("Slideshow (min, 0=off):", bold=True), False, False, 0)
+    spin_ss = Gtk.SpinButton.new_with_range(0, 1440, 5)
+    spin_ss.set_value(max(0, min(1440, int(current_cfg.get("SlideshowMinutes", 0) or 0))))
+    ss_row.pack_start(spin_ss, False, False, 0)
+    chk_shuffle = Gtk.CheckButton(label="Shuffle Photos/")
+    chk_shuffle.set_active(bool(current_cfg.get("SlideshowShuffle", True)))
+    ss_row.pack_start(chk_shuffle, False, False, 0)
+    tab_fb.pack_start(ss_row, False, False, 2)
+
+    profiles_list: list[dict[str, Any]] = [
+        dict(p) for p in current_cfg.get("Profiles", []) if isinstance(p, dict) and p.get("Name")
+    ]
+    prof_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    prof_row.pack_start(make_label("Profile:", bold=True), False, False, 0)
+    cmb_prof = Gtk.ComboBoxText.new_with_entry()
+    for pr in profiles_list:
+        cmb_prof.append_text(str(pr["Name"]))
+    if profiles_list:
+        cmb_prof.set_active(0)
+    cmb_prof.get_child().set_placeholder_text("Profile name...")
+    btn_prof_save = Gtk.Button(label="Save Profile")
+    btn_prof_del = Gtk.Button(label="Delete Profile")
+
+    def _reload_prof_combo(select_name: str = "") -> None:
+        cmb_prof.remove_all()
+        sel_idx = -1
+        for i, pr in enumerate(profiles_list):
+            nm = str(pr["Name"])
+            cmb_prof.append_text(nm)
+            if nm.lower() == select_name.lower():
+                sel_idx = i
+        if sel_idx >= 0:
+            cmb_prof.set_active(sel_idx)
+        elif select_name:
+            cmb_prof.get_child().set_text(select_name)
+
+    def _save_profile(*_a: Any) -> None:
+        name = (cmb_prof.get_child().get_text() or "").strip()
+        if not name:
+            return
+        pref_txt = (cmb_pref.get_active_text() or "").strip()
+        snap = {
+            "Name": name,
+            "MainWallpaper": ent_main.get_text().strip(),
+            "SecondaryWallpaper": ent_sec.get_text().strip(),
+            "PreferredPrimaryId": "" if pref_txt in ("", "(Auto)") else _raw_id_from_label(pref_txt),
+            "FitMode": cmb_fit.get_active_text() or "Fill",
+            "TvMonitorRules": [{"ShortId": r[0], "Wallpaper": r[1]} for r in store_rules],
+            "ResolutionRules": [{"Width": int(r[0]), "Height": int(r[1]), "Wallpaper": r[2], "Label": f"{r[0]}x{r[1]}"} for r in store_res],
+        }
+        for i, existing in enumerate(profiles_list):
+            if str(existing.get("Name", "")).lower() == name.lower():
+                profiles_list[i] = snap
+                _reload_prof_combo(name)
+                return
+        profiles_list.append(snap)
+        _reload_prof_combo(name)
+
+    def _del_profile(*_a: Any) -> None:
+        name = (cmb_prof.get_child().get_text() or "").strip().lower()
+        if not name:
+            return
+        profiles_list[:] = [p for p in profiles_list if str(p.get("Name", "")).lower() != name]
+        cmb_prof.get_child().set_text("")
+        _reload_prof_combo()
+
+    btn_prof_save.connect("clicked", _save_profile)
+    btn_prof_del.connect("clicked", _del_profile)
+    prof_row.pack_start(cmb_prof, True, True, 0)
+    prof_row.pack_start(btn_prof_save, False, False, 0)
+    prof_row.pack_start(btn_prof_del, False, False, 0)
+    tab_fb.pack_start(prof_row, False, False, 2)
+
     tab_fb.pack_start(
-        make_label("Supports images (.png/.jpg/.bmp/.webp/.gif) and videos (.mp4/.mov/.wmv/.m4v via mpvpaper).", "muted"),
-        False, False, 4,
+        make_label("Drag & drop images/videos directly onto any wallpaper box. Supports .png/.jpg/.webp/.gif/.mp4/.mov/.m4v.", "muted"),
+        False, False, 2,
     )
 
     # ------------------------------------------------------------
@@ -583,27 +703,24 @@ def open_settings_dialog(
     bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     btn_folder = Gtk.Button(label="Open Folder")
     btn_log = Gtk.Button(label="Open Log")
+    btn_export = Gtk.Button(label="Export...")
+    btn_import = Gtk.Button(label="Import...")
     btn_cancel = Gtk.Button(label="Cancel")
     btn_save = Gtk.Button(label="Save & Apply")
     btn_save.get_style_context().add_class("primary")
 
-    def _open_path(target: Path) -> None:
-        if target.exists():
-            subprocess.Popen(["xdg-open", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    btn_folder.connect("clicked", lambda *_a: _open_path(base_dir))
-    btn_log.connect("clicked", lambda *_a: _open_path(base_dir / "WallShift.log"))
-    btn_cancel.connect("clicked", lambda *_a: win.destroy())
-
-    def _on_save(*_a: Any) -> None:
+    def _build_out_cfg() -> dict[str, Any]:
         _upsert_rule()
         pref_txt = (cmb_pref.get_active_text() or "").strip()
         pref_out = "" if pref_txt in ("", "(Auto)") else _raw_id_from_label(pref_txt)
-        out_cfg = {
+        return {
             "AutoFallbackOnUntrustedNetwork": chk_auto_fb.get_active(),
             "ForceFallbackWallpaper": chk_force_fb.get_active(),
             "PauseAutoSwitching": chk_pause.get_active(),
             "PauseAnimatedOnFullscreen": chk_pause_fs.get_active(),
+            "FitMode": cmb_fit.get_active_text() or "Fill",
+            "SlideshowMinutes": int(spin_ss.get_value()),
+            "SlideshowShuffle": chk_shuffle.get_active(),
             "FallbackWallpaper": cmb_fb.get_child().get_text().strip(),
             "MainWallpaper": ent_main.get_text().strip(),
             "SecondaryWallpaper": ent_sec.get_text().strip(),
@@ -612,10 +729,70 @@ def open_settings_dialog(
             "TvMonitorRules": [{"ShortId": r[0], "Wallpaper": r[1]} for r in store_rules],
             "ResolutionRules": [{"Width": int(r[0]), "Height": int(r[1]), "Wallpaper": r[2], "Label": f"{r[0]}x{r[1]}"} for r in store_res],
             "MainWallpaperPresets": [{"Label": r[0], "Wallpaper": r[1]} for r in store_pre],
+            "Profiles": list(profiles_list),
             "DebounceMs": int(spin_deb.get_value()),
             "ShowTrayIcon": chk_tray.get_active(),
             "LogMaxBytes": int(current_cfg.get("LogMaxBytes", 1048576) or 1048576),
         }
+
+    def _on_export(*_a: Any) -> None:
+        dlg = Gtk.FileChooserDialog(title="Export WallShift Config Backup", parent=win, action=Gtk.FileChooserAction.SAVE)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
+        dlg.set_do_overwrite_confirmation(True)
+        dlg.set_current_name("wallshift-backup.json")
+        flt = Gtk.FileFilter()
+        flt.set_name("JSON backup (*.json)")
+        flt.add_pattern("*.json")
+        dlg.add_filter(flt)
+        if dlg.run() == Gtk.ResponseType.OK:
+            dest = Path(dlg.get_filename())
+            if dest.suffix.lower() != ".json":
+                dest = dest.with_suffix(".json")
+            try:
+                dest.write_text(json.dumps({"Wallpaper": _build_out_cfg()}, indent=4) + "\n", encoding="utf-8")
+            except Exception:
+                pass
+        dlg.destroy()
+
+    def _on_import(*_a: Any) -> None:
+        dlg = Gtk.FileChooserDialog(title="Import WallShift Config Backup", parent=win, action=Gtk.FileChooserAction.OPEN)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+        flt = Gtk.FileFilter()
+        flt.set_name("JSON backup (*.json)")
+        flt.add_pattern("*.json")
+        dlg.add_filter(flt)
+        chosen = None
+        if dlg.run() == Gtk.ResponseType.OK:
+            chosen = dlg.get_filename()
+        dlg.destroy()
+        if not chosen or not os.path.isfile(chosen):
+            return
+        try:
+            loaded = json.loads(Path(chosen).read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict) or not isinstance(loaded.get("Wallpaper"), dict):
+                return
+            if config_path is not None:
+                config_path.parent.mkdir(parents=True, exist_ok=True)
+                config_path.write_text(json.dumps(loaded, indent=4) + "\n", encoding="utf-8")
+            result_box[0] = loaded["Wallpaper"]
+            if on_imported is not None:
+                on_imported(chosen)
+            win.destroy()
+        except Exception:
+            pass
+
+    def _open_path(target: Path) -> None:
+        if target.exists():
+            subprocess.Popen(["xdg-open", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    btn_folder.connect("clicked", lambda *_a: _open_path(base_dir))
+    btn_log.connect("clicked", lambda *_a: _open_path(base_dir / "WallShift.log"))
+    btn_export.connect("clicked", _on_export)
+    btn_import.connect("clicked", _on_import)
+    btn_cancel.connect("clicked", lambda *_a: win.destroy())
+
+    def _on_save(*_a: Any) -> None:
+        out_cfg = _build_out_cfg()
         result_box[0] = out_cfg
         if on_save is not None:
             on_save(out_cfg)
@@ -624,6 +801,8 @@ def open_settings_dialog(
     btn_save.connect("clicked", _on_save)
     bar.pack_start(btn_folder, False, False, 0)
     bar.pack_start(btn_log, False, False, 0)
+    bar.pack_start(btn_export, False, False, 0)
+    bar.pack_start(btn_import, False, False, 0)
     bar.pack_end(btn_save, False, False, 0)
     bar.pack_end(btn_cancel, False, False, 0)
     outer.pack_start(bar, False, False, 2)
