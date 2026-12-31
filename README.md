@@ -166,7 +166,6 @@ WallShift/
 │   ├── animated-placeholder.png     # Dark static backdrop placed behind animated wallpapers
 │   ├── WallShift.ico                # Multi-size transparent icon (16-256 px)
 │   └── wallshift-logo.png           # High-res brand mark
-├── legacy/                          # Archived pre-v2.0 PowerShell/WPF implementation
 ├── linux/
 │   ├── gnome-extension/wallshift-video@wallshift/  # GNOME Shell 46-50 Wayland video extension
 │   ├── build_deb.sh                 # Debian/Ubuntu .deb builder

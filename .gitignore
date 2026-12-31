@@ -1,7 +1,6 @@
 # Personal config & wallpapers (keep private!)
 wallshift-config.json
-Photos/*
-!Photos/.gitkeep
+Photos/
 
 # Runtime logs & backups
 *.log
@@ -10,11 +9,9 @@ Backups/
 
 # Build artifacts (publish compiled binaries on GitHub Releases)
 dist/
+bin/
 *.exe
 *.deb
-*.apk
-*.idsig
-*.keystore
 
 # OS / editor / Python clutter
 __pycache__/
