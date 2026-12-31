@@ -7,14 +7,21 @@ INSTALL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/wallshift"
 BIN_DIR="${HOME}/.local/bin"
 APPS_DIR="${HOME}/.local/share/applications"
 ICONS_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
+EXT_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/wallshift-video@wallshift"
 SYSTEMD_DIR="${HOME}/.config/systemd/user"
 
 echo "Installing WallShift Linux to ${INSTALL_DIR}..."
-mkdir -p "${INSTALL_DIR}/Photos" "${INSTALL_DIR}/assets" "${BIN_DIR}" "${APPS_DIR}" "${ICONS_DIR}" "${SYSTEMD_DIR}"
+mkdir -p "${INSTALL_DIR}/Photos" "${INSTALL_DIR}/assets" "${BIN_DIR}" "${APPS_DIR}" "${ICONS_DIR}" "${EXT_DIR}" "${SYSTEMD_DIR}"
 
 install -m 755 "${SRC_DIR}/wallshift.py" "${INSTALL_DIR}/wallshift.py"
+install -m 755 "${SRC_DIR}/video_player.py" "${INSTALL_DIR}/video_player.py"
 install -m 644 "${SRC_DIR}/settings_ui.py" "${INSTALL_DIR}/settings_ui.py"
 install -m 644 "${SRC_DIR}/tray.py" "${INSTALL_DIR}/tray.py"
+
+if [[ -d "${SRC_DIR}/gnome-extension/wallshift-video@wallshift" ]]; then
+    install -m 644 "${SRC_DIR}/gnome-extension/wallshift-video@wallshift/metadata.json" "${EXT_DIR}/metadata.json"
+    install -m 644 "${SRC_DIR}/gnome-extension/wallshift-video@wallshift/extension.js" "${EXT_DIR}/extension.js"
+fi
 
 for asset in animated-placeholder.png wallshift-logo.png; do
     if [[ -f "${REPO_ROOT}/assets/${asset}" ]]; then

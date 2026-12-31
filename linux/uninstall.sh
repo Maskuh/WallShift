@@ -15,8 +15,8 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 rm -f "${SERVICE_FILE}" "${BIN_FILE}" "${HOME}/.local/share/applications/wallshift-settings.desktop" "${HOME}/.local/share/icons/hicolor/256x256/apps/wallshift-settings.png"
-rm -f "${INSTALL_DIR}/wallshift.py" "${INSTALL_DIR}/settings_ui.py" "${INSTALL_DIR}/tray.py"
-rm -rf "${INSTALL_DIR}/assets" "${HOME}/.cache/wallshift"
+rm -f "${INSTALL_DIR}/wallshift.py" "${INSTALL_DIR}/video_player.py" "${INSTALL_DIR}/settings_ui.py" "${INSTALL_DIR}/tray.py"
+rm -rf "${INSTALL_DIR}/assets" "${HOME}/.cache/wallshift" "${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/wallshift-video@wallshift"
 
 if command -v systemctl >/dev/null 2>&1; then
     systemctl --user daemon-reload 2>/dev/null || true

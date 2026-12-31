@@ -58,5 +58,5 @@ jobs:
       - name: Python syntax check (Linux port)
         shell: powershell
         run: |
-          python -m py_compile linux\wallshift.py linux\settings_ui.py linux\tray.py
+          python -m py_compile linux\wallshift.py linux\settings_ui.py linux\tray.py linux\video_player.py
           Write-Host "OK: Linux Python modules syntax valid"
