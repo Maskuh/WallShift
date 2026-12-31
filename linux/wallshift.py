@@ -25,7 +25,6 @@ import argparse
 import dataclasses
 import json
 import os
-import random
 import shutil
 import signal
 import subprocess
@@ -132,8 +131,6 @@ def default_config() -> dict[str, Any]:
         "PauseAutoSwitching": False,
         "PauseAnimatedOnFullscreen": True,
         "FitMode": "Fill",
-        "SlideshowMinutes": 0,
-        "SlideshowShuffle": True,
         "FallbackWallpaper": find_default_linux_fallback(),
         "MainWallpaper": "",
         "SecondaryWallpaper": "",
@@ -178,11 +175,6 @@ def load_config(config_path: Path, logger: Logger) -> dict[str, Any]:
             elif not isinstance(val, list):
                 cfg[list_key] = []
         cfg["FitMode"] = normalize_fit_mode(cfg.get("FitMode", "Fill"))
-        try:
-            cfg["SlideshowMinutes"] = max(0, int(cfg.get("SlideshowMinutes", 0) or 0))
-        except Exception:
-            cfg["SlideshowMinutes"] = 0
-        cfg["SlideshowShuffle"] = bool(cfg.get("SlideshowShuffle", True))
     except Exception as exc:
         logger.write(f"WARNING: Invalid config {config_path} ({exc}); using defaults.")
     return cfg
@@ -1284,8 +1276,6 @@ class WallShiftLinux:
         self.last_summary = ""
         self.last_use_fallback = False
         self.tray: Any = None
-        self._slideshow_index = 0
-        self._sync_slideshow_cb: Any = None
 
     def get_icon_path(self) -> str:
         for cand in (
@@ -1349,45 +1339,6 @@ class WallShiftLinux:
                 self.apply(reason=f"Profile: {name}", force=True, daemon_mode=daemon_mode)
                 return
 
-    def _advance_slideshow(self, daemon_mode: bool = True) -> None:
-        cfg = load_config(self.config_path, self.logger)
-        if bool(cfg.get("PauseAutoSwitching", False)):
-            return
-        if bool(cfg.get("ForceFallbackWallpaper", False)):
-            return
-        if bool(cfg.get("AutoFallbackOnUntrustedNetwork", True)):
-            net = check_network_state()
-            if net.get("use_fallback"):
-                return
-        photos_dir = self.base_dir / "Photos"
-        if not photos_dir.is_dir():
-            return
-        exts = IMAGE_EXTS | ANIMATED_EXTS
-        files = sorted(
-            [f for f in photos_dir.iterdir() if f.is_file() and f.suffix.lower() in exts],
-            key=lambda x: x.name.lower(),
-        )
-        if len(files) < 2:
-            return
-        cur_main = resolve_asset_path(self.base_dir, str(cfg.get("MainWallpaper", "")))
-        if bool(cfg.get("SlideshowShuffle", True)):
-            candidates = [f for f in files if str(f.resolve()) != cur_main]
-            chosen = random.choice(candidates or files)
-        else:
-            self._slideshow_index = self._slideshow_index % len(files)
-            chosen = files[self._slideshow_index]
-            if str(chosen.resolve()) == cur_main:
-                self._slideshow_index = (self._slideshow_index + 1) % len(files)
-                chosen = files[self._slideshow_index]
-            self._slideshow_index = (self._slideshow_index + 1) % len(files)
-        try:
-            saved = str(chosen.resolve().relative_to(self.base_dir.resolve()))
-        except Exception:
-            saved = str(chosen.resolve())
-        cfg["MainWallpaper"] = saved
-        save_config(self.config_path, cfg)
-        self.apply(reason="Slideshow", force=True, daemon_mode=daemon_mode)
-
     def _detected_monitor_entries(self) -> list[tuple[str, str]]:
         mons = get_monitors(self.backend)
         entries: list[tuple[str, str]] = []
@@ -1420,16 +1371,12 @@ class WallShiftLinux:
         def _on_save(updated: dict[str, Any]) -> None:
             save_config(self.config_path, updated)
             self.logger.write("Settings saved from UI.")
-            if self._sync_slideshow_cb is not None:
-                self._sync_slideshow_cb()
             self.apply(reason="Settings UI saved", force=True, daemon_mode=not standalone)
             if self.tray is not None:
                 self.tray.rebuild_menu()
 
         def _on_imported(imported_path: str) -> None:
             self.logger.write(f"Configuration imported from: {imported_path}")
-            if self._sync_slideshow_cb is not None:
-                self._sync_slideshow_cb()
             self.apply(reason="Config imported", force=True, daemon_mode=not standalone)
             if self.tray is not None:
                 self.tray.rebuild_menu()
@@ -1533,8 +1480,6 @@ class WallShiftLinux:
             def _fire() -> bool:
                 pending_id[0] = None
                 try:
-                    if self._sync_slideshow_cb is not None:
-                        self._sync_slideshow_cb()
                     self.apply(reason=pending_reason[0], daemon_mode=True)
                 except Exception as exc:
                     self.logger.write(f"ERROR ({pending_reason[0]}): {exc}")
@@ -1643,32 +1588,6 @@ class WallShiftLinux:
 
         fs_timer_id = GLib.timeout_add(1500, _fs_tick)
 
-        # Slideshow timer (rescheduled automatically whenever config changes)
-        slideshow_timer_id: list[int | None] = [None]
-        slideshow_minutes_active: list[int] = [-1]
-
-        def sync_slideshow_timer() -> None:
-            cur_cfg = load_config(self.config_path, self.logger)
-            mins = max(0, int(cur_cfg.get("SlideshowMinutes", 0) or 0))
-            if mins == slideshow_minutes_active[0]:
-                return
-            slideshow_minutes_active[0] = mins
-            if slideshow_timer_id[0] is not None:
-                GLib.source_remove(slideshow_timer_id[0])
-                slideshow_timer_id[0] = None
-            if mins > 0:
-                def _ss_tick() -> bool:
-                    try:
-                        self._advance_slideshow(daemon_mode=True)
-                    except Exception as exc:
-                        self.logger.write(f"ERROR (Slideshow): {exc}")
-                    return True
-
-                slideshow_timer_id[0] = GLib.timeout_add_seconds(mins * 60, _ss_tick)
-
-        self._sync_slideshow_cb = sync_slideshow_timer
-        sync_slideshow_timer()
-
         self.logger.write(f"WallShift Linux daemon started (backend={self.backend}, debounce={debounce_ms} ms).")
         self.apply(reason="Startup", force=True, daemon_mode=True)
 
@@ -1752,12 +1671,6 @@ class WallShiftLinux:
             _ = file_monitor
             _ = photos_monitor
             _ = fs_timer_id
-            if slideshow_timer_id[0] is not None:
-                try:
-                    GLib.source_remove(slideshow_timer_id[0])
-                except Exception:
-                    pass
-            self._sync_slideshow_cb = None
             self.logger.write("WallShift Linux daemon stopped.")
         return 0
 

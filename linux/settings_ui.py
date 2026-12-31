@@ -618,16 +618,6 @@ def open_settings_dialog(
     mid_row.pack_start(toggles, True, True, 0)
     tab_fb.pack_start(mid_row, False, False, 4)
 
-    ss_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-    ss_row.pack_start(make_label("Slideshow (min, 0=off):", bold=True), False, False, 0)
-    spin_ss = Gtk.SpinButton.new_with_range(0, 1440, 5)
-    spin_ss.set_value(max(0, min(1440, int(current_cfg.get("SlideshowMinutes", 0) or 0))))
-    ss_row.pack_start(spin_ss, False, False, 0)
-    chk_shuffle = Gtk.CheckButton(label="Shuffle Photos/")
-    chk_shuffle.set_active(bool(current_cfg.get("SlideshowShuffle", True)))
-    ss_row.pack_start(chk_shuffle, False, False, 0)
-    tab_fb.pack_start(ss_row, False, False, 2)
-
     profiles_list: list[dict[str, Any]] = [
         dict(p) for p in current_cfg.get("Profiles", []) if isinstance(p, dict) and p.get("Name")
     ]
@@ -719,8 +709,6 @@ def open_settings_dialog(
             "PauseAutoSwitching": chk_pause.get_active(),
             "PauseAnimatedOnFullscreen": chk_pause_fs.get_active(),
             "FitMode": cmb_fit.get_active_text() or "Fill",
-            "SlideshowMinutes": int(spin_ss.get_value()),
-            "SlideshowShuffle": chk_shuffle.get_active(),
             "FallbackWallpaper": cmb_fb.get_child().get_text().strip(),
             "MainWallpaper": ent_main.get_text().strip(),
             "SecondaryWallpaper": ent_sec.get_text().strip(),

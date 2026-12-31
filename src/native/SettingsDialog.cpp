@@ -72,7 +72,7 @@ enum CtrlId {
     ID_RES_LV = 307, ID_RES_W = 308, ID_RES_H = 309, ID_RES_WP = 310, ID_RES_BR = 311, ID_RES_ADD = 312, ID_RES_DEL = 313,
     ID_CHK_AUTOFB = 401, ID_FB_COMBO = 402, ID_FB_BROWSE = 403, ID_FB_THUMB = 404,
     ID_CHK_FORCEFB = 405, ID_CHK_PAUSE = 406, ID_CHK_PAUSEFS = 407, ID_CHK_TRAY = 408, ID_DEBOUNCE = 409,
-    ID_FIT_COMBO = 410, ID_SLIDE_MIN = 411, ID_SLIDE_SHUF = 412,
+    ID_FIT_COMBO = 410,
     ID_PROF_COMBO = 413, ID_PROF_SAVE = 414, ID_PROF_DEL = 415,
     ID_BTN_FOLDER = 501, ID_BTN_LOG = 502, ID_BTN_EXPORT = 503, ID_BTN_IMPORT = 504, ID_BTN_CANCEL = 505, ID_BTN_SAVE = 506,
 };
@@ -112,7 +112,6 @@ struct State {
 
     HWND chkAutoFb = nullptr, cbFb = nullptr, thumbFb = nullptr;
     HWND chkForceFb = nullptr, chkPause = nullptr, chkPauseFs = nullptr, chkTray = nullptr, edDebounce = nullptr;
-    HWND edSlideMin = nullptr, chkSlideShuf = nullptr;
     HWND cbProfile = nullptr;
 
     HBITMAP bmpMain = nullptr, bmpSec = nullptr, bmpFb = nullptr;
@@ -948,8 +947,6 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
         out.pauseAnimatedOnFullscreen = (SendMessageW(s->chkPauseFs, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.showTrayIcon = (SendMessageW(s->chkTray, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.debounceMs = (std::max)(0, (std::min)(5000, _wtoi(GetText(s->edDebounce).c_str())));
-        out.slideshowMinutes = (std::max)(0, (std::min)(1440, _wtoi(GetText(s->edSlideMin).c_str())));
-        out.slideshowShuffle = (SendMessageW(s->chkSlideShuf, BM_GETCHECK, 0, 0) == BST_CHECKED);
         static const wchar_t* fitNames[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
         int fsel = (int)SendMessageW(s->cbFit, CB_GETCURSEL, 0, 0);
         out.fitMode = (fsel >= 0 && fsel < 5) ? fitNames[fsel] : L"Fill";
@@ -983,8 +980,9 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     State* s = g_st;
     if (msg == WM_CTLCOLORSTATIC && s) {
         HDC hdc = (HDC)wp;
+        HWND ctrl = (HWND)lp;
         SetBkColor(hdc, CLR_BG_PANEL);
-        SetTextColor(hdc, CLR_TEXT);
+        SetTextColor(hdc, (GetDlgCtrlID(ctrl) == 999) ? CLR_MUTED : CLR_TEXT);
         return (LRESULT)s->brPanel;
     }
     if (msg == WM_CTLCOLOREDIT && s) {
@@ -1339,12 +1337,10 @@ void ShowNativeSettingsDialog(
 
     s->panelDividers[2].push_back(258);
 
-    // Aligned Slideshow / Shuffle / Debounce row (Shuffle aligns cleanly with checkboxes at x=266!)
-    MkLabel(p3, hInst, L"Slideshow (min, 0=off):", 20, 276, 162, 20, s->fBold);
-    s->edSlideMin = MkEdit(s, 2, p3, hInst, ID_SLIDE_MIN, std::to_wstring(initial.slideshowMinutes), 184, 270, 60, 30, s->fMain, true);
-    s->chkSlideShuf = MkCheck(p3, hInst, ID_SLIDE_SHUF, L"Shuffle Photos/", initial.slideshowShuffle, 266, 272, 140, 26, s->fMain);
-    MkLabel(p3, hInst, L"Debounce (ms):", 448, 276, 98, 20, s->fMain);
-    s->edDebounce = MkEdit(s, 2, p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 550, 270, 66, 30, s->fMain, true);
+    // Clean Debounce + supported formats row
+    MkLabel(p3, hInst, L"Event debounce (ms):", 20, 276, 146, 20, s->fBold);
+    s->edDebounce = MkEdit(s, 2, p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 174, 270, 66, 30, s->fMain, true);
+    MkLabel(p3, hInst, L"Supports PNG, JPG, WebP, GIF & looping MP4 / MOV / M4V", 266, 277, 350, 20, s->fSub, 999);
 
     s->panelDividers[2].push_back(312);
 

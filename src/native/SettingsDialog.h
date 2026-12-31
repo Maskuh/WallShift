@@ -30,8 +30,6 @@ struct SettingsData {
     bool showTrayIcon = true;
     int debounceMs = 150;
     std::wstring fitMode = L"Fill";          // Fill, Fit, Stretch, Center, Span
-    int slideshowMinutes = 0;                // 0 = off
-    bool slideshowShuffle = true;
     std::wstring fallbackWallpaper;
     std::wstring mainWallpaper;
     std::wstring secondaryWallpaper;

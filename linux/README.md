@@ -6,7 +6,7 @@ Lightweight per-monitor wallpaper switcher for **GNOME (Wayland/X11)**, **KDE Pl
 
 **`.deb` (recommended):**
 ```bash
-sudo apt install ./wallshift_2.1.1_all.deb
+sudo apt install ./wallshift_2.1.2_all.deb
 systemctl --user enable --now wallshift.service
 
 # Optional: native video wallpapers on GNOME Shell 46-50 Wayland

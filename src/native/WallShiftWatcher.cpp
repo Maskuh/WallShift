@@ -83,7 +83,6 @@ static const UINT_PTR TIMER_DEBOUNCE = 1;
 static const UINT_PTR TIMER_SETTLE = 2;
 static const UINT_PTR TIMER_IDENTIFY = 3;
 static const UINT_PTR TIMER_TRIM = 4;
-static const UINT_PTR TIMER_SLIDESHOW = 5;
 
 enum MenuCmd {
     CMD_SETTINGS = 1001,
@@ -447,8 +446,6 @@ struct Config {
     int debounceMs = 150;
     int logMaxBytes = 1048576;
     std::wstring fitMode = L"Fill";
-    int slideshowMinutes = 0;
-    bool slideshowShuffle = true;
     std::wstring fallbackWallpaper;
     std::wstring mainWallpaper;
     std::wstring secondaryWallpaper;
@@ -501,7 +498,6 @@ static std::wstring g_lastNetSummary = L"unknown";
 static std::map<std::wstring, std::wstring> g_lastAssignments;
 static std::vector<std::pair<std::wstring, std::wstring>> g_menuMonitors; // (label, shortId)
 static std::vector<std::wstring> g_menuMainPaths;
-static int g_slideshowIndex = 0;
 static int g_appliedFitPos = -1;
 
 static std::wstring g_pendingReason;
@@ -601,8 +597,6 @@ static void LoadConfig() {
                 c.debounceMs = (std::max)(0, gi(L"DebounceMs", 150));
                 c.logMaxBytes = (std::max)(65536, gi(L"LogMaxBytes", 1048576));
                 c.fitMode = gs(L"FitMode", L"Fill");
-                c.slideshowMinutes = (std::max)(0, gi(L"SlideshowMinutes", 0));
-                c.slideshowShuffle = gb(L"SlideshowShuffle", true);
                 c.fallbackWallpaper = gs(L"FallbackWallpaper", c.fallbackWallpaper);
                 c.mainWallpaper = gs(L"MainWallpaper", L"");
                 c.secondaryWallpaper = gs(L"SecondaryWallpaper", L"");
@@ -1321,8 +1315,6 @@ static void SaveFullSettings(const SettingsData& d) {
     setB(L"ShowTrayIcon", d.showTrayIcon);
     setI(L"DebounceMs", d.debounceMs);
     setS(L"FitMode", d.fitMode);
-    setI(L"SlideshowMinutes", d.slideshowMinutes);
-    setB(L"SlideshowShuffle", d.slideshowShuffle);
     setS(L"FallbackWallpaper", d.fallbackWallpaper);
     setS(L"MainWallpaper", d.mainWallpaper);
     setS(L"SecondaryWallpaper", d.secondaryWallpaper);
@@ -1405,48 +1397,12 @@ static void SaveFullSettings(const SettingsData& d) {
     LoadConfig();
 }
 
-static void SyncSlideshowTimer() {
-    KillTimer(g_hwnd, TIMER_SLIDESHOW);
-    if (g_cfg.slideshowMinutes > 0) {
-        UINT ms = (UINT)(std::min)(g_cfg.slideshowMinutes, 1440) * 60000U;
-        SetTimer(g_hwnd, TIMER_SLIDESHOW, ms, nullptr);
-    }
-}
-
-static void AdvanceSlideshow() {
-    if (g_cfg.pauseAutoSwitching || g_cfg.forceFallback || g_lastUseFallback) return;
-    std::wstring photosDir = g_rootDir + L"\\Photos";
-    WIN32_FIND_DATAW fd{};
-    HANDLE hFind = FindFirstFileW((photosDir + L"\\*").c_str(), &fd);
-    std::vector<std::wstring> files;
-    if (hFind != INVALID_HANDLE_VALUE) {
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && IsWallpaperExt(fd.cFileName)) {
-                files.push_back(L"Photos\\" + std::wstring(fd.cFileName));
-            }
-        } while (FindNextFileW(hFind, &fd));
-        FindClose(hFind);
-    }
-    if (files.size() < 2) return;
-    std::sort(files.begin(), files.end());
-    int nextIdx = (g_slideshowIndex + 1) % (int)files.size();
-    if (g_cfg.slideshowShuffle) {
-        nextIdx = (int)((GetTickCount64() / 7 + (ULONGLONG)g_slideshowIndex) % files.size());
-        if (ToLower(files[nextIdx]) == ToLower(g_cfg.mainWallpaper)) nextIdx = (nextIdx + 1) % (int)files.size();
-    }
-    g_slideshowIndex = nextIdx;
-    g_cfg.mainWallpaper = files[nextIdx];
-    SaveConfigString(L"MainWallpaper", g_cfg.mainWallpaper);
-    ApplyWallpapers(L"Slideshow", false, true);
-}
-
 static void OnConfigImportedCallback(const std::wstring& importedPath) {
     if (FileExistsW(importedPath)) {
         std::wstring tmp = g_configPath + L".tmp";
         if (CopyFileW(importedPath.c_str(), tmp.c_str(), FALSE)) {
             MoveFileExW(tmp.c_str(), g_configPath.c_str(), MOVEFILE_REPLACE_EXISTING);
             LoadConfig();
-            SyncSlideshowTimer();
             WriteLog(L"Configuration imported from: " + importedPath);
             ApplyWallpapers(L"Config imported", true, true);
         }
@@ -1455,7 +1411,6 @@ static void OnConfigImportedCallback(const std::wstring& importedPath) {
 
 static void OnSettingsSavedCallback(const SettingsData& updated) {
     SaveFullSettings(updated);
-    SyncSlideshowTimer();
     WriteLog(L"Settings saved from native UI.");
     ApplyWallpapers(L"Settings UI saved", true, true);
 }
@@ -1473,8 +1428,6 @@ static void LaunchSettingsUi() {
     init.showTrayIcon = g_cfg.showTrayIcon;
     init.debounceMs = g_cfg.debounceMs;
     init.fitMode = g_cfg.fitMode;
-    init.slideshowMinutes = g_cfg.slideshowMinutes;
-    init.slideshowShuffle = g_cfg.slideshowShuffle;
     init.fallbackWallpaper = g_cfg.fallbackWallpaper;
     init.mainWallpaper = g_cfg.mainWallpaper;
     init.secondaryWallpaper = g_cfg.secondaryWallpaper;
@@ -1632,8 +1585,6 @@ static void ShowTrayMenu() {
         sd.pauseAnimatedOnFullscreen = g_cfg.pauseAnimatedOnFullscreen;
         sd.showTrayIcon = g_cfg.showTrayIcon;
         sd.debounceMs = g_cfg.debounceMs;
-        sd.slideshowMinutes = g_cfg.slideshowMinutes;
-        sd.slideshowShuffle = g_cfg.slideshowShuffle;
         sd.fallbackWallpaper = g_cfg.fallbackWallpaper;
         sd.mainWallpaper = pr.mainWallpaper;
         sd.secondaryWallpaper = pr.secondaryWallpaper;
@@ -1768,8 +1719,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == TIMER_TRIM) {
             KillTimer(hwnd, TIMER_TRIM);
             TrimMemory();
-        } else if (wp == TIMER_SLIDESHOW) {
-            AdvanceSlideshow();
         }
         return 0;
     case WM_DESTROY:
@@ -1856,7 +1805,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
 
     WriteLog(L"Native WallShift watcher started (debounce: " + std::to_wstring(g_cfg.debounceMs) + L" ms).");
     ApplyWallpapers(L"Startup", true, true);
-    SyncSlideshowTimer();
     if (openSettingsArg) LaunchSettingsUi();
 
     MSG msg;
