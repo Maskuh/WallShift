@@ -256,9 +256,11 @@ def open_settings_dialog(
         cmb_pref.set_active(idx)
     else:
         cmb_pref.set_active(0)
-    cmb_pref.set_size_request(240, -1)
+    cmb_pref.set_size_request(150, -1)
     pref_row.pack_start(cmb_pref, False, False, 0)
-    pref_row.pack_start(make_label("Detected monitor IDs appear automatically.", "muted"), True, True, 0)
+    lbl_det = make_label("Detected monitor IDs appear automatically.", "muted")
+    lbl_det.set_line_wrap(True)
+    pref_row.pack_start(lbl_det, True, True, 0)
     tab_displays.pack_start(pref_row, False, False, 0)
 
     tab_displays.pack_start(make_label("Per-monitor rules (TV / specific ShortId):", bold=True), False, False, 2)
@@ -277,7 +279,8 @@ def open_settings_dialog(
 
     rule_edit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     cmb_rule_id = Gtk.ComboBoxText.new_with_entry()
-    cmb_rule_id.set_size_request(140, -1)
+    cmb_rule_id.set_size_request(100, -1)
+    cmb_rule_id.get_child().set_width_chars(10)
     rule_ids_seen: set[str] = set()
     for m in detected_monitors:
         cmb_rule_id.append_text(m)
@@ -351,7 +354,7 @@ def open_settings_dialog(
     pre_edit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
     ent_pre_lbl = Gtk.Entry()
     ent_pre_lbl.set_placeholder_text("Label")
-    ent_pre_lbl.set_size_request(140, -1)
+    ent_pre_lbl.set_width_chars(12)
     ent_pre_wp = Gtk.Entry()
     ent_pre_wp.set_placeholder_text("Wallpaper path...")
     btn_pre_br = Gtk.Button(label="...")

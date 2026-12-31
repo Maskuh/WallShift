@@ -646,15 +646,40 @@ def _apply_gnome(monitors: list[Monitor], assignments: dict[str, str], static_fa
     _set_gnome_uri(out_path.resolve().as_uri(), "spanned")
 
 
+def _kill_swaybg_for_output(connector: str) -> None:
+    if not shutil.which("pkill"):
+        return
+    # Terminate any previous swaybg instance managing this exact connector
+    subprocess.run(
+        ["pkill", "-f", f"swaybg -o {connector} "],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
 def _apply_sway(monitors: list[Monitor], assignments: dict[str, str]) -> None:
+    if shutil.which("swaybg"):
+        for m in monitors:
+            wp = assignments.get(m.connector)
+            if wp and os.path.isfile(wp):
+                _kill_swaybg_for_output(m.connector)
+                # Direct exec with argv bypasses Sway's command parser completely,
+                # so '&', spaces, quotes, and any valid filename work reliably.
+                subprocess.Popen(
+                    ["swaybg", "-o", m.connector, "-i", wp, "-m", "fill"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+        return
+
+    # Fallback if swaybg binary is not installed separately
     for m in monitors:
         wp = assignments.get(m.connector)
         if wp and os.path.isfile(wp):
-            # swaymsg joins argv with spaces without quoting, so explicitly quote paths
-            # containing '&', spaces, or special characters for Sway's command parser.
-            safe_wp = wp.replace("\\", "\\\\").replace('"', '\\"')
-            safe_conn = m.connector.replace("\\", "\\\\").replace('"', '\\"')
-            subprocess.run(["swaymsg", f'output "{safe_conn}" bg "{safe_wp}" fill'], check=False)
+            safe_wp = wp.replace("\\", "\\\\").replace("'", "'\\''")
+            subprocess.run(["swaymsg", "--", "output", m.connector, "bg", f"'{safe_wp}'", "fill"], check=False)
 
 
 def _apply_hyprland(monitors: list[Monitor], assignments: dict[str, str]) -> None:
