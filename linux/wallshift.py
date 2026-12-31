@@ -219,16 +219,28 @@ class Monitor:
         return max(1, int(round(self.height * self.scale)))
 
 
+def _has_live_sway() -> bool:
+    sock = os.environ.get("SWAYSOCK", "")
+    return bool(sock) and os.path.exists(sock)
+
+
 def detect_desktop() -> str:
     de = (os.environ.get("XDG_CURRENT_DESKTOP") or "").lower()
     session = (os.environ.get("XDG_SESSION_TYPE") or "").lower()
+    if "sway" in de and _has_live_sway():
+        return "sway"
     if "gnome" in de or "ubuntu" in de:
         return "gnome"
     if "kde" in de or "plasma" in de:
         return "kde"
     if "hyprland" in de or os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         return "hyprland"
-    if "sway" in de or os.environ.get("SWAYSOCK"):
+    if _has_live_sway():
+        return "sway"
+    if "sway" in de:
+        # Stale XDG_CURRENT_DESKTOP=sway after closing nested Sway inside GNOME
+        if shutil.which("gsettings") and shutil.which("gnome-shell"):
+            return "gnome"
         return "sway"
     if session == "x11":
         return "x11"

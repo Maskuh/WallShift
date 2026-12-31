@@ -17,6 +17,7 @@ def _load_indicator_modules() -> tuple[Any, Any] | tuple[None, None]:
     import gi
     try:
         gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
         from gi.repository import Gtk
     except Exception:
         return None, None
