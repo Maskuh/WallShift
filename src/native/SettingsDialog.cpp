@@ -2,6 +2,7 @@
 // SettingsDialog.cpp
 // Pure native Win32 C++17 dark 3-tab Settings dialog for WallShift.
 // Uses WIC (windowscodecs.lib) for fast scaled thumbnails (<5 ms even on 16 MP PNGs).
+// Fully custom-painted dark controls (inputs, combos, checkboxes, tabs, buttons, listviews).
 // Zero PowerShell, zero .NET, zero WPF — opens in <30 ms.
 // ============================================================
 
@@ -20,16 +21,19 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <uxtheme.h>
 #include <wincodec.h>
 
 #include <algorithm>
 #include <cwchar>
+#include <unordered_map>
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "uxtheme.lib")
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
@@ -37,19 +41,26 @@
 
 namespace {
 
-// Brand palette (matches SettingsUI.ps1 & Linux GTK3 UI)
-static const COLORREF CLR_BG_MAIN   = RGB(18, 20, 26);
-static const COLORREF CLR_BG_PANEL  = RGB(26, 29, 38);
-static const COLORREF CLR_BG_INPUT  = RGB(37, 41, 52);
-static const COLORREF CLR_BG_HOVER  = RGB(52, 58, 74);
-static const COLORREF CLR_BORDER    = RGB(56, 63, 79);
-static const COLORREF CLR_TEXT      = RGB(241, 245, 249);
-static const COLORREF CLR_MUTED     = RGB(148, 163, 184);
-static const COLORREF CLR_ACCENT    = RGB(99, 102, 241);
-static const COLORREF CLR_ACCENT_HI = RGB(115, 118, 245);
-static const COLORREF CLR_PREV_BG   = RGB(14, 16, 22);
+// Brand palette (matches Linux GTK3 dark theme)
+static const COLORREF CLR_BG_MAIN    = RGB(17, 19, 25);     // #111319
+static const COLORREF CLR_BG_PANEL   = RGB(25, 28, 37);     // #191c25
+static const COLORREF CLR_BG_INPUT   = RGB(35, 39, 51);     // #232733
+static const COLORREF CLR_BG_HOVER   = RGB(47, 53, 68);     // #2f3544
+static const COLORREF CLR_BG_PRESS   = RGB(56, 63, 82);     // #383f52
+static const COLORREF CLR_BORDER     = RGB(54, 61, 78);     // #363d4e
+static const COLORREF CLR_BORDER_HI  = RGB(78, 88, 112);    // #4e5870
+static const COLORREF CLR_DIVIDER    = RGB(42, 47, 61);     // #2a2f3d
+static const COLORREF CLR_TEXT       = RGB(241, 245, 249);  // #f1f5f9
+static const COLORREF CLR_MUTED      = RGB(148, 163, 184);  // #94a3b8
+static const COLORREF CLR_ACCENT     = RGB(99, 102, 241);   // #6366f1
+static const COLORREF CLR_ACCENT_HI  = RGB(120, 123, 248);  // #787bf8
+static const COLORREF CLR_ACCENT_DN  = RGB(82, 85, 214);    // #5255d6
+static const COLORREF CLR_DANGER_TXT = RGB(248, 113, 113);  // #f87171
+static const COLORREF CLR_PREV_BG    = RGB(13, 15, 21);     // #0d0f15
+static const COLORREF CLR_HEADER_BG  = RGB(30, 34, 45);     // #1e222d
 
 static const wchar_t* SETTINGS_CLASS = L"WallShiftNativeSettingsWnd";
+static const wchar_t* PANEL_CLASS    = L"WallShiftSettingsPanel";
 
 enum CtrlId {
     ID_TAB1 = 101, ID_TAB2 = 102, ID_TAB3 = 103,
@@ -64,6 +75,12 @@ enum CtrlId {
     ID_FIT_COMBO = 410, ID_SLIDE_MIN = 411, ID_SLIDE_SHUF = 412,
     ID_PROF_COMBO = 413, ID_PROF_SAVE = 414, ID_PROF_DEL = 415,
     ID_BTN_FOLDER = 501, ID_BTN_LOG = 502, ID_BTN_EXPORT = 503, ID_BTN_IMPORT = 504, ID_BTN_CANCEL = 505, ID_BTN_SAVE = 506,
+};
+
+struct FrameRect {
+    RECT rc;
+    HWND target;
+    bool isListView;
 };
 
 struct State {
@@ -82,8 +99,9 @@ struct State {
 
     HWND tab1Btn = nullptr, tab2Btn = nullptr, tab3Btn = nullptr;
     HWND tabPanels[3]{};
+    std::vector<FrameRect> panelFrames[3];
+    std::vector<int> panelDividers[3];
 
-    // Controls we need to read/update
     HWND edMain = nullptr, thumbMain = nullptr;
     HWND edSec = nullptr, thumbSec = nullptr;
     HWND cbPref = nullptr, cbFit = nullptr;
@@ -99,8 +117,8 @@ struct State {
 
     HBITMAP bmpMain = nullptr, bmpSec = nullptr, bmpFb = nullptr;
     bool vidMain = false, vidSec = false, vidFb = false;
-    bool isPrimaryBtnHot = false;
     std::vector<std::wstring> rawRuleIds;
+    std::unordered_map<HWND, bool> hoverMap;
 };
 
 static State* g_st = nullptr;
@@ -159,6 +177,45 @@ static std::wstring StripMonitorLabel(const std::wstring& label) {
     return (p == std::wstring::npos) ? label : label.substr(0, p);
 }
 
+static void FillRoundRect(HDC hdc, const RECT& rc, int radius, COLORREF fill, COLORREF border, int borderW = 1) {
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = borderW > 0 ? CreatePen(PS_SOLID, borderW, border) : (HPEN)GetStockObject(NULL_PEN);
+    HGDIOBJ ob = SelectObject(hdc, br);
+    HGDIOBJ op = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    DeleteObject(br);
+    if (borderW > 0) DeleteObject(pen);
+}
+
+static void DrawChevron(HDC hdc, int cx, int cy, COLORREF color) {
+    HPEN pen = CreatePen(PS_SOLID, 1, color);
+    HGDIOBJ op = SelectObject(hdc, pen);
+    // Clean V chevron (two passes for subtle thickness)
+    MoveToEx(hdc, cx - 4, cy - 2, nullptr);
+    LineTo(hdc, cx, cy + 2);
+    LineTo(hdc, cx + 5, cy - 3);
+    MoveToEx(hdc, cx - 4, cy - 1, nullptr);
+    LineTo(hdc, cx, cy + 3);
+    LineTo(hdc, cx + 5, cy - 2);
+    SelectObject(hdc, op);
+    DeleteObject(pen);
+}
+
+static void DrawCheckmark(HDC hdc, int x, int y, COLORREF color) {
+    HPEN pen = CreatePen(PS_SOLID, 2, color);
+    HGDIOBJ op = SelectObject(hdc, pen);
+    MoveToEx(hdc, x + 3, y + 8, nullptr);
+    LineTo(hdc, x + 6, y + 11);
+    LineTo(hdc, x + 12, y + 4);
+    SelectObject(hdc, op);
+    DeleteObject(pen);
+}
+
+// ------------------------------------------------------------
+// File Browsing & WIC Cover-Fit Thumbnails
+// ------------------------------------------------------------
 static std::wstring BrowseWallpaper(HWND owner, const std::wstring& root, const std::wstring& current) {
     wchar_t file[MAX_PATH * 2]{};
     OPENFILENAMEW ofn{ sizeof(ofn) };
@@ -202,8 +259,8 @@ static void CollectWindowsWallpapers(const std::wstring& dir, std::vector<std::w
     FindClose(h);
 }
 
-// Fast WIC thumbnail loader (aspect-preserving, decodes straight to tiny size!)
-static HBITMAP LoadWicThumbnail(const std::wstring& path, int maxW, int maxH) {
+// Fast WIC thumbnail loader (aspect-preserving, decodes straight to target size!)
+static HBITMAP LoadWicThumbnail(const std::wstring& path, int targetW, int targetH) {
     if (!IsFile(path) || IsVideoFile(path)) return nullptr;
     IWICImagingFactory* factory = nullptr;
     if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) || !factory) return nullptr;
@@ -218,19 +275,19 @@ static HBITMAP LoadWicThumbnail(const std::wstring& path, int maxW, int maxH) {
         SUCCEEDED(decoder->GetFrame(0, &frame))) {
         UINT sw = 0, sh = 0;
         if (SUCCEEDED(frame->GetSize(&sw, &sh)) && sw > 0 && sh > 0) {
-            double scale = (std::min)((double)maxW / (double)sw, (double)maxH / (double)sh);
-            if (scale > 1.0) scale = 1.0;
-            UINT dw = (std::max)(1u, (UINT)(sw * scale));
-            UINT dh = (std::max)(1u, (UINT)(sh * scale));
+            // Cover-fit scale so preview fills its rounded frame cleanly without awkward dark bars
+            double scale = (std::max)((double)targetW / (double)sw, (double)targetH / (double)sh);
+            UINT dw = (std::max)(1u, (UINT)(sw * scale + 0.5));
+            UINT dh = (std::max)(1u, (UINT)(sh * scale + 0.5));
 
             if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
-                SUCCEEDED(scaler->Initialize(frame, dw, dh, WICBitmapInterpolationModeLinear)) &&
+                SUCCEEDED(scaler->Initialize(frame, dw, dh, WICBitmapInterpolationModeHighQualityCubic)) &&
                 SUCCEEDED(factory->CreateFormatConverter(&conv)) &&
                 SUCCEEDED(conv->Initialize(scaler, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
                 BITMAPINFO bi{};
                 bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
                 bi.bmiHeader.biWidth = (LONG)dw;
-                bi.bmiHeader.biHeight = -(LONG)dh; // top-down
+                bi.bmiHeader.biHeight = -(LONG)dh;
                 bi.bmiHeader.biPlanes = 1;
                 bi.bmiHeader.biBitCount = 32;
                 bi.bmiHeader.biCompression = BI_RGB;
@@ -255,78 +312,316 @@ static HBITMAP LoadWicThumbnail(const std::wstring& path, int maxW, int maxH) {
     return hBmp;
 }
 
-static void RefreshThumb(State* s, HWND box, HBITMAP& bmp, bool& isVid, const std::wstring& raw, int maxW, int maxH) {
+static void RefreshThumb(State* s, HWND box, HBITMAP& bmp, bool& isVid, const std::wstring& raw, int w, int h) {
     if (bmp) { DeleteObject(bmp); bmp = nullptr; }
     std::wstring full = ResolvePath(s->rootDir, raw);
     isVid = IsVideoFile(full);
-    if (!isVid && IsFile(full)) bmp = LoadWicThumbnail(full, maxW, maxH);
+    if (!isVid && IsFile(full)) bmp = LoadWicThumbnail(full, w, h);
     InvalidateRect(box, nullptr, TRUE);
 }
 
 static void PaintThumb(HDC hdc, RECT rc, HBITMAP bmp, bool isVid, HFONT font) {
+    // Paint outer panel bg first so rounded corners blend seamlessly
+    HBRUSH pbg = CreateSolidBrush(CLR_BG_PANEL);
+    FillRect(hdc, &rc, pbg);
+    DeleteObject(pbg);
+
+    int rw = rc.right - rc.left;
+    int rh = rc.bottom - rc.top;
+    HRGN rgn = CreateRoundRectRgn(rc.left + 1, rc.top + 1, rc.right, rc.bottom, 8, 8);
+    SelectClipRgn(hdc, rgn);
+
     HBRUSH bg = CreateSolidBrush(CLR_PREV_BG);
     FillRect(hdc, &rc, bg);
     DeleteObject(bg);
-    HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
-    HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-    Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
-    SelectObject(hdc, ob); SelectObject(hdc, op); DeleteObject(pen);
 
     if (isVid) {
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, CLR_MUTED);
         SelectObject(hdc, font);
-        DrawTextW(hdc, rc.right - rc.left > 120 ? L"Video plays on desktop" : L"Video", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        return;
-    }
-    if (bmp) {
+        DrawTextW(hdc, rw > 120 ? L"Video plays on desktop" : L"Video", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    } else if (bmp) {
         BITMAP bm{};
         GetObjectW(bmp, sizeof(bm), &bm);
-        int x = rc.left + ((rc.right - rc.left) - bm.bmWidth) / 2;
-        int y = rc.top + ((rc.bottom - rc.top) - bm.bmHeight) / 2;
+        int sx = (std::max)(0L, (bm.bmWidth - rw) / 2);
+        int sy = (std::max)(0L, (bm.bmHeight - rh) / 2);
         HDC mem = CreateCompatibleDC(hdc);
         HGDIOBJ old = SelectObject(mem, bmp);
-        BitBlt(hdc, x, y, bm.bmWidth, bm.bmHeight, mem, 0, 0, SRCCOPY);
+        BitBlt(hdc, rc.left, rc.top, rw, rh, mem, sx, sy, SRCCOPY);
         SelectObject(mem, old);
         DeleteDC(mem);
+    } else {
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, CLR_MUTED);
+        SelectObject(hdc, font);
+        DrawTextW(hdc, rw > 120 ? L"No preview" : L"—", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
+
+    SelectClipRgn(hdc, nullptr);
+    DeleteObject(rgn);
+
+    HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
+    HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+    SelectObject(hdc, ob); SelectObject(hdc, op); DeleteObject(pen);
 }
 
-static void DrawDarkButton(const DRAWITEMSTRUCT* dis, HFONT font, bool primary, bool activeTab) {
+// ------------------------------------------------------------
+// Custom Subclasses (Hover Buttons, Dark CheckBoxes, Dark ComboBoxes, Focus Repaint)
+// ------------------------------------------------------------
+static LRESULT CALLBACK HoverBtnProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    State* s = g_st;
+    if (s) {
+        if (msg == WM_MOUSEMOVE) {
+            if (!s->hoverMap[hwnd]) {
+                s->hoverMap[hwnd] = true;
+                TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        } else if (msg == WM_MOUSELEAVE) {
+            s->hoverMap[hwnd] = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (msg == WM_DESTROY) {
+            s->hoverMap.erase(hwnd);
+        }
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK DarkCheckProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    State* s = g_st;
+    if (!s) return DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_MOUSEMOVE) {
+        if (!s->hoverMap[hwnd]) {
+            s->hoverMap[hwnd] = true;
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        s->hoverMap[hwnd] = false;
+        InvalidateRect(hwnd, nullptr, FALSE);
+    } else if (msg == WM_ERASEBKGND) {
+        return 1;
+    } else if (msg == WM_ENABLE || msg == BM_SETCHECK || msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return r;
+    } else if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, s->brPanel);
+
+        bool checked = (SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        bool hovered = s->hoverMap[hwnd];
+        bool focused = (GetFocus() == hwnd);
+
+        int boxSz = 16;
+        int by = (rc.bottom - boxSz) / 2;
+        RECT brc{ 0, by, boxSz, by + boxSz };
+        if (checked) {
+            FillRoundRect(hdc, brc, 5, hovered ? CLR_ACCENT_HI : CLR_ACCENT, hovered ? CLR_ACCENT_HI : CLR_ACCENT, 1);
+            DrawCheckmark(hdc, brc.left, brc.top, RGB(255, 255, 255));
+        } else {
+            COLORREF bdr = focused ? CLR_ACCENT : (hovered ? CLR_BORDER_HI : RGB(71, 80, 99));
+            FillRoundRect(hdc, brc, 5, hovered ? CLR_BG_HOVER : CLR_BG_INPUT, bdr, 1);
+        }
+
+        wchar_t text[256]{};
+        GetWindowTextW(hwnd, text, 256);
+        RECT trc{ boxSz + 9, 0, rc.right, rc.bottom };
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, IsWindowEnabled(hwnd) ? CLR_TEXT : CLR_MUTED);
+        SelectObject(hdc, s->fMain);
+        DrawTextW(hdc, text, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        EndPaint(hwnd, &ps);
+        return 0;
+    } else if (msg == WM_DESTROY) {
+        s->hoverMap.erase(hwnd);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK FocusEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+        HWND par = GetParent(hwnd);
+        if (par) InvalidateRect(par, nullptr, FALSE);
+        return r;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK DarkComboProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR isDropListPtr) {
+    State* s = g_st;
+    bool isDropList = (isDropListPtr != 0);
+    if (!s) return DefSubclassProc(hwnd, msg, wp, lp);
+
+    if (msg == WM_MOUSEMOVE) {
+        if (!s->hoverMap[hwnd]) {
+            s->hoverMap[hwnd] = true;
+            TRACKMOUSEEVENT tme{ sizeof(tme), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&tme);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        s->hoverMap[hwnd] = false;
+        InvalidateRect(hwnd, nullptr, FALSE);
+    } else if (msg == WM_ERASEBKGND) {
+        return 1;
+    } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return r;
+    } else if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+
+        // Paint outer panel corners so rounded rect blends cleanly
+        FillRect(hdc, &rc, s->brPanel);
+
+        bool focused = (GetFocus() == hwnd);
+        if (!focused && !isDropList) {
+            COMBOBOXINFO cbi{ sizeof(cbi) };
+            if (GetComboBoxInfo(hwnd, &cbi) && cbi.hwndItem == GetFocus()) focused = true;
+        }
+        bool hovered = s->hoverMap[hwnd];
+        bool dropped = (SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) != 0);
+        COLORREF bdr = (focused || dropped) ? CLR_ACCENT : (hovered ? CLR_BORDER_HI : CLR_BORDER);
+
+        FillRoundRect(hdc, rc, 7, CLR_BG_INPUT, bdr, 1);
+
+        // Divider + chevron on right side
+        int btnW = 28;
+        int arrowX = rc.right - (btnW / 2);
+        int arrowY = (rc.top + rc.bottom) / 2;
+        if (hovered || dropped) {
+            RECT arc{ rc.right - btnW, rc.top + 1, rc.right - 1, rc.bottom - 1 };
+            HRGN rgn = CreateRoundRectRgn(rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1, 6, 6);
+            SelectClipRgn(hdc, rgn);
+            HBRUSH hbr = CreateSolidBrush(dropped ? CLR_BG_PRESS : CLR_BG_HOVER);
+            FillRect(hdc, &arc, hbr);
+            DeleteObject(hbr);
+            SelectClipRgn(hdc, nullptr);
+            DeleteObject(rgn);
+        }
+        DrawChevron(hdc, arrowX, arrowY, (focused || dropped) ? CLR_TEXT : CLR_MUTED);
+
+        if (isDropList) {
+            wchar_t text[512]{};
+            int sel = (int)SendMessageW(hwnd, CB_GETCURSEL, 0, 0);
+            if (sel >= 0) SendMessageW(hwnd, CB_GETLBTEXT, sel, (LPARAM)text);
+            RECT trc{ 10, 0, rc.right - btnW - 2, rc.bottom };
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, CLR_TEXT);
+            SelectObject(hdc, s->fMain);
+            DrawTextW(hdc, text, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    } else if (msg == WM_DESTROY) {
+        s->hoverMap.erase(hwnd);
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static LRESULT CALLBACK DarkHeaderProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    State* s = g_st;
+    if (!s) return DefSubclassProc(hwnd, msg, wp, lp);
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        HBRUSH hbr = CreateSolidBrush(CLR_HEADER_BG);
+        FillRect(hdc, &rc, hbr);
+        DeleteObject(hbr);
+
+        int count = Header_GetItemCount(hwnd);
+        SelectObject(hdc, s->fBold);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, CLR_MUTED);
+        HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
+        HGDIOBJ op = SelectObject(hdc, pen);
+
+        for (int i = 0; i < count; ++i) {
+            RECT irc{};
+            Header_GetItemRect(hwnd, i, &irc);
+            wchar_t buf[128]{};
+            HDITEMW hdi{}; hdi.mask = HDI_TEXT; hdi.pszText = buf; hdi.cchTextMax = 128;
+            Header_GetItem(hwnd, i, &hdi);
+            RECT trc{ irc.left + 8, irc.top, irc.right - 6, irc.bottom };
+            DrawTextW(hdc, buf, -1, &trc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            if (i < count - 1) {
+                MoveToEx(hdc, irc.right - 1, irc.top + 4, nullptr);
+                LineTo(hdc, irc.right - 1, irc.bottom - 4);
+            }
+        }
+        MoveToEx(hdc, 0, rc.bottom - 1, nullptr);
+        LineTo(hdc, rc.right, rc.bottom - 1);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static void DrawDarkButton(State* s, const DRAWITEMSTRUCT* dis, HFONT font, bool primary, bool activeTab, bool isTab, bool isDanger) {
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
     bool pressed = (dis->itemState & ODS_SELECTED) != 0;
     bool disabled = (dis->itemState & ODS_DISABLED) != 0;
-    COLORREF bg = primary ? (pressed ? RGB(85, 88, 220) : CLR_ACCENT)
-        : (activeTab ? CLR_BG_PANEL : (pressed ? RGB(50, 56, 72) : CLR_BG_INPUT));
-    if (dis->CtlID == ID_TAB1 || dis->CtlID == ID_TAB2 || dis->CtlID == ID_TAB3) {
-        if (!activeTab) bg = CLR_BG_MAIN;
-    }
-    HBRUSH br = CreateSolidBrush(bg);
-    FillRect(hdc, &rc, br);
-    DeleteObject(br);
+    bool hovered = s->hoverMap[dis->hwndItem];
 
-    if (!primary && dis->CtlID != ID_TAB1 && dis->CtlID != ID_TAB2 && dis->CtlID != ID_TAB3) {
-        HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
-        HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        Rectangle(hdc, rc.left, rc.top, rc.right, rc.bottom);
-        SelectObject(hdc, ob); SelectObject(hdc, op); DeleteObject(pen);
-    }
-    if (activeTab && (dis->CtlID == ID_TAB1 || dis->CtlID == ID_TAB2 || dis->CtlID == ID_TAB3)) {
-        HBRUSH line = CreateSolidBrush(CLR_ACCENT);
-        RECT lr{ rc.left, rc.top, rc.right, rc.top + 2 };
-        FillRect(hdc, &lr, line);
-        DeleteObject(line);
+    // Paint outer background behind rounded corners
+    HBRUSH outerBr = CreateSolidBrush(isTab ? CLR_BG_MAIN : (GetParent(dis->hwndItem) == s->hwnd ? CLR_BG_MAIN : CLR_BG_PANEL));
+    FillRect(hdc, &rc, outerBr);
+    DeleteObject(outerBr);
+
+    if (isTab) {
+        if (activeTab) {
+            RECT trc{ rc.left, rc.top, rc.right, rc.bottom + 2 };
+            FillRoundRect(hdc, trc, 8, CLR_BG_PANEL, CLR_BORDER, 1);
+            // Cover bottom border line so active tab flows cleanly into panel
+            HBRUSH pbr = CreateSolidBrush(CLR_BG_PANEL);
+            RECT bot{ rc.left + 1, rc.bottom - 3, rc.right - 1, rc.bottom };
+            FillRect(hdc, &bot, pbr);
+            DeleteObject(pbr);
+            // Crisp accent top bar
+            RECT bar{ rc.left + 14, rc.top + 1, rc.right - 14, rc.top + 3 };
+            FillRoundRect(hdc, bar, 2, CLR_ACCENT, CLR_ACCENT, 0);
+        } else if (hovered) {
+            RECT trc{ rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2 };
+            FillRoundRect(hdc, trc, 6, RGB(26, 29, 39), RGB(26, 29, 39), 0);
+        }
+    } else if (primary) {
+        COLORREF fill = pressed ? CLR_ACCENT_DN : (hovered ? CLR_ACCENT_HI : CLR_ACCENT);
+        FillRoundRect(hdc, rc, 7, fill, fill, 0);
+    } else {
+        COLORREF fill = pressed ? CLR_BG_PRESS : (hovered ? CLR_BG_HOVER : CLR_BG_INPUT);
+        COLORREF bdr  = hovered ? CLR_BORDER_HI : CLR_BORDER;
+        FillRoundRect(hdc, rc, 7, fill, bdr, 1);
     }
 
     wchar_t text[128]{};
     GetWindowTextW(dis->hwndItem, text, 128);
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, disabled ? CLR_BORDER : (activeTab || primary ? CLR_TEXT : ((dis->CtlID >= ID_TAB1 && dis->CtlID <= ID_TAB3) ? CLR_MUTED : CLR_TEXT)));
+    COLORREF tc = disabled ? CLR_BORDER : (primary ? RGB(255, 255, 255) : (isTab ? (activeTab ? CLR_TEXT : (hovered ? CLR_TEXT : CLR_MUTED)) : (isDanger && hovered ? CLR_DANGER_TXT : CLR_TEXT)));
+    SetTextColor(hdc, tc);
     SelectObject(hdc, font);
-    DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 }
 
+// ------------------------------------------------------------
+// ListView / Control Builders
+// ------------------------------------------------------------
 static void ListViewAddRow2(HWND lv, const std::wstring& c0, const std::wstring& c1) {
     int idx = ListView_GetItemCount(lv);
     LVITEMW it{}; it.mask = LVIF_TEXT; it.iItem = idx; it.pszText = const_cast<LPWSTR>(c0.c_str());
@@ -351,9 +646,9 @@ static std::wstring LvGetText(HWND lv, int row, int col) {
 static void SelectTab(State* s, int tab) {
     s->activeTab = tab;
     for (int i = 0; i < 3; ++i) ShowWindow(s->tabPanels[i], i == tab ? SW_SHOW : SW_HIDE);
-    InvalidateRect(s->tab1Btn, nullptr, TRUE);
-    InvalidateRect(s->tab2Btn, nullptr, TRUE);
-    InvalidateRect(s->tab3Btn, nullptr, TRUE);
+    InvalidateRect(s->tab1Btn, nullptr, FALSE);
+    InvalidateRect(s->tab2Btn, nullptr, FALSE);
+    InvalidateRect(s->tab3Btn, nullptr, FALSE);
 }
 
 static void UpsertRule(State* s) {
@@ -383,22 +678,49 @@ static void DeleteSelectedRows(HWND lv) {
     }
 }
 
-static HWND MkLabel(HWND parent, HINSTANCE hi, const wchar_t* text, int x, int y, int w, int h, HFONT font, COLORREF = 0) {
-    HWND hw = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT, x, y, w, h, parent, nullptr, hi, nullptr);
+static HWND MkLabel(HWND parent, HINSTANCE hi, const wchar_t* text, int x, int y, int w, int h, HFONT font, int id = 0) {
+    HWND hw = CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, x, y, w, h, parent, (HMENU)(INT_PTR)id, hi, nullptr);
     SendMessageW(hw, WM_SETFONT, (WPARAM)font, TRUE);
     return hw;
 }
 
-static HWND MkEdit(HWND parent, HINSTANCE hi, int id, const std::wstring& text, int x, int y, int w, int h, HFONT font, bool numOnly = false) {
-    DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | (numOnly ? ES_NUMBER : 0);
-    HWND hw = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", text.c_str(), style, x, y, w, h, parent, (HMENU)(INT_PTR)id, hi, nullptr);
+static HWND MkEdit(State* s, int tabIdx, HWND parent, HINSTANCE hi, int id, const std::wstring& text, int x, int y, int w, int h, HFONT font, bool numOnly = false) {
+    // Borderless EDIT inside a crisp custom-painted rounded frame!
+    DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | (numOnly ? ES_NUMBER | ES_CENTER : 0);
+    int padX = numOnly ? 4 : 9;
+    int innerH = h - 10;
+    HWND hw = CreateWindowExW(0, L"EDIT", text.c_str(), style, x + padX, y + 5, w - padX * 2, innerH, parent, (HMENU)(INT_PTR)id, hi, nullptr);
     SendMessageW(hw, WM_SETFONT, (WPARAM)font, TRUE);
+    SetWindowSubclass(hw, FocusEditProc, 1, 0);
+    if (tabIdx >= 0 && tabIdx < 3) {
+        s->panelFrames[tabIdx].push_back({ { x, y, x + w, y + h }, hw, false });
+    }
     return hw;
+}
+
+static HWND MkCombo(State*, HWND parent, HINSTANCE hi, int id, bool dropList, int x, int y, int w, int h, int dropH, HFONT font) {
+    DWORD style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | (dropList ? CBS_DROPDOWNLIST : (CBS_DROPDOWN | CBS_AUTOHSCROLL));
+    HWND cb = CreateWindowExW(0, L"COMBOBOX", L"", style, x, y, w, dropH, parent, (HMENU)(INT_PTR)id, hi, nullptr);
+    SendMessageW(cb, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(cb, CB_SETITEMHEIGHT, (WPARAM)-1, h - 6);
+    SendMessageW(cb, CB_SETITEMHEIGHT, 0, 24);
+    SetWindowTheme(cb, L"DarkMode_CFD", nullptr);
+    SetWindowSubclass(cb, DarkComboProc, 1, dropList ? 1 : 0);
+    if (!dropList) {
+        COMBOBOXINFO cbi{ sizeof(cbi) };
+        if (GetComboBoxInfo(cb, &cbi) && cbi.hwndItem) {
+            SetWindowSubclass(cbi.hwndItem, FocusEditProc, 2, 0);
+            // Make sure editable combo text area does not overlap our rounded right arrow
+            MoveWindow(cbi.hwndItem, 9, 6, w - 38, h - 12, TRUE);
+        }
+    }
+    return cb;
 }
 
 static HWND MkBtn(HWND parent, HINSTANCE hi, int id, const wchar_t* text, int x, int y, int w, int h, HFONT font) {
     HWND hw = CreateWindowExW(0, L"BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, x, y, w, h, parent, (HMENU)(INT_PTR)id, hi, nullptr);
     SendMessageW(hw, WM_SETFONT, (WPARAM)font, TRUE);
+    SetWindowSubclass(hw, HoverBtnProc, 1, 0);
     return hw;
 }
 
@@ -406,19 +728,35 @@ static HWND MkCheck(HWND parent, HINSTANCE hi, int id, const wchar_t* text, bool
     HWND hw = CreateWindowExW(0, L"BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, x, y, w, h, parent, (HMENU)(INT_PTR)id, hi, nullptr);
     SendMessageW(hw, WM_SETFONT, (WPARAM)font, TRUE);
     SendMessageW(hw, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    SetWindowSubclass(hw, DarkCheckProc, 1, 0);
     return hw;
 }
 
-static HWND MkListView(HWND parent, HINSTANCE hi, int id, int x, int y, int w, int h, HFONT font) {
-    HWND lv = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS, x, y, w, h, parent, (HMENU)(INT_PTR)id, hi, nullptr);
+static HWND MkListView(State* s, int tabIdx, HWND parent, HINSTANCE hi, int id, int x, int y, int w, int h, HFONT font) {
+    HWND lv = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS,
+        x + 1, y + 1, w - 2, h - 2, parent, (HMENU)(INT_PTR)id, hi, nullptr);
     ListView_SetExtendedListViewStyle(lv, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    SetWindowTheme(lv, L"DarkMode_Explorer", nullptr);
     ListView_SetBkColor(lv, CLR_BG_INPUT);
     ListView_SetTextBkColor(lv, CLR_BG_INPUT);
     ListView_SetTextColor(lv, CLR_TEXT);
     SendMessageW(lv, WM_SETFONT, (WPARAM)font, TRUE);
+    HWND hdr = ListView_GetHeader(lv);
+    if (hdr) SetWindowSubclass(hdr, DarkHeaderProc, 1, 0);
+    if (tabIdx >= 0 && tabIdx < 3) {
+        s->panelFrames[tabIdx].push_back({ { x, y, x + w, y + h }, lv, true });
+    }
     return lv;
 }
 
+static void AddLvCol(HWND lv, int col, const wchar_t* title, int width) {
+    LVCOLUMNW c{}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.cx = width; c.pszText = const_cast<LPWSTR>(title);
+    ListView_InsertColumn(lv, col, &c);
+}
+
+// ------------------------------------------------------------
+// Commands & Window Procedures
+// ------------------------------------------------------------
 static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
     WORD id = LOWORD(wp);
     WORD code = HIWORD(wp);
@@ -427,8 +765,8 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
     if (id == ID_TAB2) { SelectTab(s, 1); return 0; }
     if (id == ID_TAB3) { SelectTab(s, 2); return 0; }
 
-    if (id == ID_MAIN_EDIT && code == EN_CHANGE) { RefreshThumb(s, s->thumbMain, s->bmpMain, s->vidMain, GetText(s->edMain), 62, 34); return 0; }
-    if (id == ID_SEC_EDIT && code == EN_CHANGE)  { RefreshThumb(s, s->thumbSec, s->bmpSec, s->vidSec, GetText(s->edSec), 62, 34); return 0; }
+    if (id == ID_MAIN_EDIT && code == EN_CHANGE) { RefreshThumb(s, s->thumbMain, s->bmpMain, s->vidMain, GetText(s->edMain), 68, 38); return 0; }
+    if (id == ID_SEC_EDIT && code == EN_CHANGE)  { RefreshThumb(s, s->thumbSec, s->bmpSec, s->vidSec, GetText(s->edSec), 68, 38); return 0; }
     if (id == ID_FB_COMBO && (code == CBN_EDITCHANGE || code == CBN_SELCHANGE)) {
         std::wstring val;
         if (code == CBN_SELCHANGE) {
@@ -438,7 +776,7 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
                 if (len > 0) { val.resize(len + 1); SendMessageW(s->cbFb, CB_GETLBTEXT, sel, (LPARAM)&val[0]); val.resize(len); }
             }
         } else val = GetText(s->cbFb);
-        RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, val, 220, 122);
+        RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, val, 224, 126);
         return 0;
     }
 
@@ -481,7 +819,7 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
             if (SendMessageW(s->cbFb, CB_FINDSTRINGEXACT, -1, (LPARAM)p.c_str()) == CB_ERR)
                 SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)p.c_str());
             SetWindowTextW(s->cbFb, p.c_str());
-            RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, p, 220, 122);
+            RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, p, 224, 126);
         }
         return 0;
     }
@@ -644,15 +982,21 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
 static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     State* s = g_st;
     if (msg == WM_CTLCOLORSTATIC && s) {
-        HDC hdc = (HDC)wp; SetBkColor(hdc, CLR_BG_PANEL); SetTextColor(hdc, CLR_TEXT);
+        HDC hdc = (HDC)wp;
+        SetBkColor(hdc, CLR_BG_PANEL);
+        SetTextColor(hdc, CLR_TEXT);
         return (LRESULT)s->brPanel;
     }
     if (msg == WM_CTLCOLOREDIT && s) {
-        HDC hdc = (HDC)wp; SetBkColor(hdc, CLR_BG_INPUT); SetTextColor(hdc, CLR_TEXT);
+        HDC hdc = (HDC)wp;
+        SetBkColor(hdc, CLR_BG_INPUT);
+        SetTextColor(hdc, CLR_TEXT);
         return (LRESULT)s->brInput;
     }
     if (msg == WM_CTLCOLORLISTBOX && s) {
-        HDC hdc = (HDC)wp; SetBkColor(hdc, CLR_BG_INPUT); SetTextColor(hdc, CLR_TEXT);
+        HDC hdc = (HDC)wp;
+        SetBkColor(hdc, CLR_BG_INPUT);
+        SetTextColor(hdc, CLR_TEXT);
         return (LRESULT)s->brInput;
     }
     if (msg == WM_DRAWITEM && s) {
@@ -660,18 +1004,40 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (dis->CtlID == ID_MAIN_THUMB) { PaintThumb(dis->hDC, dis->rcItem, s->bmpMain, s->vidMain, s->fSub); return TRUE; }
         if (dis->CtlID == ID_SEC_THUMB)  { PaintThumb(dis->hDC, dis->rcItem, s->bmpSec, s->vidSec, s->fSub); return TRUE; }
         if (dis->CtlID == ID_FB_THUMB)   { PaintThumb(dis->hDC, dis->rcItem, s->bmpFb, s->vidFb, s->fSub); return TRUE; }
-        DrawDarkButton(dis, s->fMain, false, false);
+        bool isDanger = (dis->CtlID == ID_PROF_DEL || dis->CtlID == ID_RULE_DEL || dis->CtlID == ID_PRE_DEL || dis->CtlID == ID_RES_DEL);
+        DrawDarkButton(s, dis, s->fMain, false, false, false, isDanger);
         return TRUE;
     }
     if (msg == WM_COMMAND && s) return HandleCommand(s, wp, lp);
     if (msg == WM_PAINT && s) {
-        PAINTSTRUCT ps{}; HDC hdc = BeginPaint(hwnd, &ps);
-        RECT rc{}; GetClientRect(hwnd, &rc);
-        FillRect(hdc, &rc, s->brPanel);
-        HPEN pen = CreatePen(PS_SOLID, 1, CLR_BORDER);
-        HGDIOBJ op = SelectObject(hdc, pen), ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        Rectangle(hdc, 0, 0, rc.right, rc.bottom);
-        SelectObject(hdc, ob); SelectObject(hdc, op); DeleteObject(pen);
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        FillRect(hdc, &rc, s->brMain);
+        FillRoundRect(hdc, rc, 10, CLR_BG_PANEL, CLR_BORDER, 1);
+
+        int idx = -1;
+        for (int i = 0; i < 3; ++i) {
+            if (s->tabPanels[i] == hwnd) { idx = i; break; }
+        }
+        if (idx >= 0) {
+            HWND focus = GetFocus();
+            for (const auto& fr : s->panelFrames[idx]) {
+                bool isFoc = (!fr.isListView && fr.target && fr.target == focus);
+                FillRoundRect(hdc, fr.rc, fr.isListView ? 6 : 7, CLR_BG_INPUT, isFoc ? CLR_ACCENT : CLR_BORDER, 1);
+            }
+            if (!s->panelDividers[idx].empty()) {
+                HPEN pen = CreatePen(PS_SOLID, 1, CLR_DIVIDER);
+                HGDIOBJ op = SelectObject(hdc, pen);
+                for (int dy : s->panelDividers[idx]) {
+                    MoveToEx(hdc, 20, dy, nullptr);
+                    LineTo(hdc, rc.right - 20, dy);
+                }
+                SelectObject(hdc, op);
+                DeleteObject(pen);
+            }
+        }
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -682,17 +1048,24 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     State* s = g_st;
     switch (msg) {
     case WM_CTLCOLORSTATIC:
-        if (s) { HDC hdc = (HDC)wp; SetBkColor(hdc, CLR_BG_MAIN); SetTextColor(hdc, CLR_TEXT); return (LRESULT)s->brMain; }
+        if (s) {
+            HDC hdc = (HDC)wp;
+            HWND ctrl = (HWND)lp;
+            SetBkColor(hdc, CLR_BG_MAIN);
+            SetTextColor(hdc, (GetDlgCtrlID(ctrl) == 999) ? CLR_MUTED : CLR_TEXT);
+            return (LRESULT)s->brMain;
+        }
         break;
     case WM_DRAWITEM:
         if (s) {
             auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
             bool primary = (dis->CtlID == ID_BTN_SAVE);
+            bool isTab = (dis->CtlID == ID_TAB1 || dis->CtlID == ID_TAB2 || dis->CtlID == ID_TAB3);
             bool activeTab = (dis->CtlID == ID_TAB1 && s->activeTab == 0) ||
                 (dis->CtlID == ID_TAB2 && s->activeTab == 1) ||
                 (dis->CtlID == ID_TAB3 && s->activeTab == 2);
             HFONT f = (primary || activeTab) ? s->fBold : s->fMain;
-            DrawDarkButton(dis, f, primary, activeTab);
+            DrawDarkButton(s, dis, f, primary, activeTab, isTab, false);
             return TRUE;
         }
         break;
@@ -704,9 +1077,9 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 POINT pt{};
                 DragQueryPoint(hDrop, &pt);
                 if (s->activeTab == 0) {
-                    if (pt.y < 185) {
+                    if (pt.y < 192) {
                         SetWindowTextW(s->edMain, MakeRelative(s->rootDir, path).c_str());
-                    } else if (pt.y < 252) {
+                    } else if (pt.y < 262) {
                         SetWindowTextW(s->edSec, MakeRelative(s->rootDir, path).c_str());
                     } else {
                         SetWindowTextW(s->edRuleWp, MakeRelative(s->rootDir, path).c_str());
@@ -716,7 +1089,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                     if (SendMessageW(s->cbFb, CB_FINDSTRINGEXACT, -1, (LPARAM)fp.c_str()) == CB_ERR)
                         SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)fp.c_str());
                     SetWindowTextW(s->cbFb, fp.c_str());
-                    RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, fp, 220, 122);
+                    RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, fp, 224, 126);
                 }
             }
             DragFinish(hDrop);
@@ -748,11 +1121,6 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static void AddLvCol(HWND lv, int col, const wchar_t* title, int width) {
-    LVCOLUMNW c{}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.cx = width; c.pszText = const_cast<LPWSTR>(title);
-    ListView_InsertColumn(lv, col, &c);
 }
 
 } // namespace
@@ -788,9 +1156,9 @@ void ShowNativeSettingsDialog(
         RegisterClassExW(&wc);
 
         WNDCLASSEXW pc{ sizeof(pc) };
-        pc.hInstance = hInst; pc.lpfnWndProc = PanelProc; pc.lpszClassName = L"WallShiftSettingsPanel";
+        pc.hInstance = hInst; pc.lpfnWndProc = PanelProc; pc.lpszClassName = PANEL_CLASS;
         pc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        pc.hbrBackground = CreateSolidBrush(CLR_BG_PANEL);
+        pc.hbrBackground = CreateSolidBrush(CLR_BG_MAIN);
         RegisterClassExW(&pc);
         classesReg = true;
     }
@@ -809,7 +1177,7 @@ void ShowNativeSettingsDialog(
     s->onImported = onImported;
 
     s->fMain  = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-    s->fBold  = CreateFontW(-13, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+    s->fBold  = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     s->fTitle = CreateFontW(-20, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     s->fSub   = CreateFontW(-12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     s->brMain  = CreateSolidBrush(CLR_BG_MAIN);
@@ -817,7 +1185,7 @@ void ShowNativeSettingsDialog(
     s->brInput = CreateSolidBrush(CLR_BG_INPUT);
     s->brPrev  = CreateSolidBrush(CLR_PREV_BG);
 
-    const int winW = 676, winH = 562;
+    const int winW = 696, winH = 594;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - winW) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - winH) / 2;
 
@@ -826,11 +1194,14 @@ void ShowNativeSettingsDialog(
         sx, sy, winW, winH, owner, nullptr, hInst, nullptr);
     if (!s->hwnd) { delete s; g_st = nullptr; return; }
 
-    // Dark title bar (Win10/11)
+    // Dark title bar (Win10/11) + rounded window corners (Win11)
     BOOL dark = TRUE;
     if (FAILED(DwmSetWindowAttribute(s->hwnd, 20, &dark, sizeof(dark)))) {
         DwmSetWindowAttribute(s->hwnd, 19, &dark, sizeof(dark));
     }
+    DWORD cornerPref = 2; // DWMWCP_ROUND
+    DwmSetWindowAttribute(s->hwnd, 33, &cornerPref, sizeof(cornerPref));
+
     HICON hIco = LoadIconW(hInst, MAKEINTRESOURCEW(1));
     if (!hIco && !iconPath.empty()) hIco = (HICON)LoadImageW(nullptr, iconPath.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE);
     if (hIco) {
@@ -839,35 +1210,37 @@ void ShowNativeSettingsDialog(
     }
 
     // Header
-    MkLabel(s->hwnd, hInst, L"WallShift Settings", 22, 12, 320, 28, s->fTitle);
-    MkLabel(s->hwnd, hInst, L"Configure per-monitor wallpapers, quick presets, and optional fallback.", 22, 42, 580, 20, s->fSub);
+    MkLabel(s->hwnd, hInst, L"WallShift Settings", 24, 14, 340, 28, s->fTitle);
+    MkLabel(s->hwnd, hInst, L"Configure per-monitor wallpapers, presets, profiles, and fallback.", 24, 44, 580, 20, s->fSub, 999);
 
-    // Tab strip
-    s->tab1Btn = MkBtn(s->hwnd, hInst, ID_TAB1, L"Displays", 20, 72, 140, 34, s->fBold);
-    s->tab2Btn = MkBtn(s->hwnd, hInst, ID_TAB2, L"Presets & Resolutions", 166, 72, 180, 34, s->fMain);
-    s->tab3Btn = MkBtn(s->hwnd, hInst, ID_TAB3, L"Fallback & General", 352, 72, 164, 34, s->fMain);
+    // Tab strip (no mnemonic underscores via DT_NOPREFIX!)
+    s->tab1Btn = MkBtn(s->hwnd, hInst, ID_TAB1, L"Displays", 22, 74, 128, 36, s->fBold);
+    s->tab2Btn = MkBtn(s->hwnd, hInst, ID_TAB2, L"Presets & Resolutions", 156, 74, 178, 36, s->fMain);
+    s->tab3Btn = MkBtn(s->hwnd, hInst, ID_TAB3, L"Fallback & General", 340, 74, 162, 36, s->fMain);
 
     for (int i = 0; i < 3; ++i) {
-        s->tabPanels[i] = CreateWindowExW(0, L"WallShiftSettingsPanel", L"", WS_CHILD | (i == 0 ? WS_VISIBLE : 0),
-            20, 106, 620, 360, s->hwnd, nullptr, hInst, nullptr);
+        s->tabPanels[i] = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | (i == 0 ? WS_VISIBLE : 0),
+            22, 108, 636, 384, s->hwnd, nullptr, hInst, nullptr);
     }
 
     // ---------------- TAB 1: DISPLAYS ----------------
+    // Panel inner grid: x = 20..616 (596px wide)
     HWND p1 = s->tabPanels[0];
-    MkLabel(p1, hInst, L"Main monitor wallpaper:", 18, 14, 240, 20, s->fBold);
-    s->thumbMain = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 18, 36, 64, 36, p1, (HMENU)ID_MAIN_THUMB, hInst, nullptr);
-    s->edMain = MkEdit(p1, hInst, ID_MAIN_EDIT, initial.mainWallpaper, 90, 41, 414, 26, s->fMain);
-    MkBtn(p1, hInst, ID_MAIN_BROWSE, L"Browse...", 512, 40, 90, 28, s->fMain);
+    MkLabel(p1, hInst, L"Main monitor wallpaper", 20, 14, 240, 18, s->fBold);
+    s->thumbMain = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 20, 36, 68, 38, p1, (HMENU)ID_MAIN_THUMB, hInst, nullptr);
+    s->edMain = MkEdit(s, 0, p1, hInst, ID_MAIN_EDIT, initial.mainWallpaper, 98, 40, 418, 30, s->fMain);
+    MkBtn(p1, hInst, ID_MAIN_BROWSE, L"Browse...", 524, 40, 92, 30, s->fMain);
 
-    MkLabel(p1, hInst, L"Secondary monitor wallpaper:", 18, 78, 260, 20, s->fBold);
-    s->thumbSec = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 18, 100, 64, 36, p1, (HMENU)ID_SEC_THUMB, hInst, nullptr);
-    s->edSec = MkEdit(p1, hInst, ID_SEC_EDIT, initial.secondaryWallpaper, 90, 105, 414, 26, s->fMain);
-    MkBtn(p1, hInst, ID_SEC_BROWSE, L"Browse...", 512, 104, 90, 28, s->fMain);
+    MkLabel(p1, hInst, L"Secondary monitor wallpaper", 20, 84, 260, 18, s->fBold);
+    s->thumbSec = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 20, 106, 68, 38, p1, (HMENU)ID_SEC_THUMB, hInst, nullptr);
+    s->edSec = MkEdit(s, 0, p1, hInst, ID_SEC_EDIT, initial.secondaryWallpaper, 98, 110, 418, 30, s->fMain);
+    MkBtn(p1, hInst, ID_SEC_BROWSE, L"Browse...", 524, 110, 92, 30, s->fMain);
 
-    MkLabel(p1, hInst, L"Preferred primary monitor (optional):", 18, 142, 240, 20, s->fBold);
-    MkLabel(p1, hInst, L"Fit mode:", 456, 142, 120, 20, s->fBold);
-    s->cbPref = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 18, 164, 276, 200, p1, (HMENU)ID_PREF_COMBO, hInst, nullptr);
-    SendMessageW(s->cbPref, WM_SETFONT, (WPARAM)s->fMain, TRUE);
+    s->panelDividers[0].push_back(156);
+
+    MkLabel(p1, hInst, L"Preferred primary monitor", 20, 166, 240, 18, s->fBold);
+    MkLabel(p1, hInst, L"Fit mode", 480, 166, 120, 18, s->fBold);
+    s->cbPref = MkCombo(s, p1, hInst, ID_PREF_COMBO, true, 20, 188, 292, 30, 220, s->fMain);
     SendMessageW(s->cbPref, CB_ADDSTRING, 0, (LPARAM)L"(Auto)");
     int prefIdx = 0;
     for (size_t i = 0; i < monitors.size(); ++i) {
@@ -879,11 +1252,10 @@ void ShowNativeSettingsDialog(
         prefIdx = (int)monitors.size() + 1;
     }
     SendMessageW(s->cbPref, CB_SETCURSEL, prefIdx, 0);
-    HWND idBtn = MkBtn(p1, hInst, ID_IDENTIFY, L"Identify Monitors", 304, 163, 140, 26, s->fMain);
+    HWND idBtn = MkBtn(p1, hInst, ID_IDENTIFY, L"Identify Monitors", 322, 188, 148, 30, s->fMain);
     EnableWindow(idBtn, onIdentify != nullptr);
 
-    s->cbFit = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL, 456, 164, 146, 200, p1, (HMENU)ID_FIT_COMBO, hInst, nullptr);
-    SendMessageW(s->cbFit, WM_SETFONT, (WPARAM)s->fMain, TRUE);
+    s->cbFit = MkCombo(s, p1, hInst, ID_FIT_COMBO, true, 480, 188, 136, 30, 220, s->fMain);
     static const wchar_t* fitOpts[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
     int fitIdx = 0;
     for (int i = 0; i < 5; ++i) {
@@ -892,14 +1264,13 @@ void ShowNativeSettingsDialog(
     }
     SendMessageW(s->cbFit, CB_SETCURSEL, fitIdx, 0);
 
-    MkLabel(p1, hInst, L"Per-monitor rules (TV / specific ShortId):", 18, 198, 340, 20, s->fBold);
-    s->lvRules = MkListView(p1, hInst, ID_RULES_LV, 18, 220, 584, 88, s->fMain);
-    AddLvCol(s->lvRules, 0, L"Monitor ID", 176);
-    AddLvCol(s->lvRules, 1, L"Wallpaper", 384);
+    MkLabel(p1, hInst, L"Per-monitor rules (TV / specific ShortId)", 20, 232, 360, 18, s->fBold);
+    s->lvRules = MkListView(s, 0, p1, hInst, ID_RULES_LV, 20, 254, 596, 80, s->fMain);
+    AddLvCol(s->lvRules, 0, L"Monitor ID", 184);
+    AddLvCol(s->lvRules, 1, L"Wallpaper", 392);
     for (const auto& r : initial.tvRules) ListViewAddRow2(s->lvRules, r.shortId, r.wallpaper);
 
-    s->cbRuleId = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL, 18, 316, 180, 200, p1, (HMENU)ID_RULE_ID, hInst, nullptr);
-    SendMessageW(s->cbRuleId, WM_SETFONT, (WPARAM)s->fMain, TRUE);
+    s->cbRuleId = MkCombo(s, p1, hInst, ID_RULE_ID, false, 20, 342, 178, 30, 220, s->fMain);
     for (const auto& m : monitors) {
         SendMessageW(s->cbRuleId, CB_ADDSTRING, 0, (LPARAM)m.label.c_str());
         s->rawRuleIds.push_back(m.shortId);
@@ -910,44 +1281,45 @@ void ShowNativeSettingsDialog(
             s->rawRuleIds.push_back(r.shortId);
         }
     }
-    s->edRuleWp = MkEdit(p1, hInst, ID_RULE_WP, L"", 204, 316, 184, 25, s->fMain);
-    MkBtn(p1, hInst, ID_RULE_BR, L"...", 392, 315, 36, 27, s->fMain);
-    MkBtn(p1, hInst, ID_RULE_ADD, L"Add", 434, 315, 76, 27, s->fMain);
-    MkBtn(p1, hInst, ID_RULE_DEL, L"Remove", 516, 315, 86, 27, s->fMain);
+    s->edRuleWp = MkEdit(s, 0, p1, hInst, ID_RULE_WP, L"", 206, 342, 198, 30, s->fMain);
+    MkBtn(p1, hInst, ID_RULE_BR, L"...", 412, 342, 36, 30, s->fMain);
+    MkBtn(p1, hInst, ID_RULE_ADD, L"Add", 456, 342, 74, 30, s->fMain);
+    MkBtn(p1, hInst, ID_RULE_DEL, L"Remove", 538, 342, 78, 30, s->fMain);
 
     // ---------------- TAB 2: PRESETS & RESOLUTIONS ----------------
     HWND p2 = s->tabPanels[1];
-    MkLabel(p2, hInst, L"Tray quick-switch presets (leave empty to auto-list Photos\\):", 18, 14, 520, 20, s->fBold);
-    s->lvPre = MkListView(p2, hInst, ID_PRE_LV, 18, 36, 584, 98, s->fMain);
-    AddLvCol(s->lvPre, 0, L"Label", 160);
-    AddLvCol(s->lvPre, 1, L"Wallpaper", 400);
+    MkLabel(p2, hInst, L"Tray quick-switch presets (leave empty to auto-list Photos/)", 20, 14, 520, 18, s->fBold);
+    s->lvPre = MkListView(s, 1, p2, hInst, ID_PRE_LV, 20, 36, 596, 108, s->fMain);
+    AddLvCol(s->lvPre, 0, L"Label", 168);
+    AddLvCol(s->lvPre, 1, L"Wallpaper", 408);
     for (const auto& pr : initial.presets) ListViewAddRow2(s->lvPre, pr.label, pr.wallpaper);
-    s->edPreLbl = MkEdit(p2, hInst, ID_PRE_LBL, L"", 18, 142, 140, 25, s->fMain);
-    s->edPreWp = MkEdit(p2, hInst, ID_PRE_WP, L"", 164, 142, 224, 25, s->fMain);
-    MkBtn(p2, hInst, ID_PRE_BR, L"...", 392, 141, 36, 27, s->fMain);
-    MkBtn(p2, hInst, ID_PRE_ADD, L"Add", 434, 141, 76, 27, s->fMain);
-    MkBtn(p2, hInst, ID_PRE_DEL, L"Remove", 516, 141, 86, 27, s->fMain);
+    s->edPreLbl = MkEdit(s, 1, p2, hInst, ID_PRE_LBL, L"", 20, 152, 146, 30, s->fMain);
+    s->edPreWp = MkEdit(s, 1, p2, hInst, ID_PRE_WP, L"", 174, 152, 230, 30, s->fMain);
+    MkBtn(p2, hInst, ID_PRE_BR, L"...", 412, 152, 36, 30, s->fMain);
+    MkBtn(p2, hInst, ID_PRE_ADD, L"Add", 456, 152, 74, 30, s->fMain);
+    MkBtn(p2, hInst, ID_PRE_DEL, L"Remove", 538, 152, 78, 30, s->fMain);
 
-    MkLabel(p2, hInst, L"Resolution rules (e.g. portrait/landscape displays):", 18, 186, 480, 20, s->fBold);
-    s->lvRes = MkListView(p2, hInst, ID_RES_LV, 18, 208, 584, 98, s->fMain);
-    AddLvCol(s->lvRes, 0, L"Width", 72);
-    AddLvCol(s->lvRes, 1, L"Height", 72);
-    AddLvCol(s->lvRes, 2, L"Wallpaper", 416);
+    s->panelDividers[1].push_back(196);
+
+    MkLabel(p2, hInst, L"Resolution rules (e.g. portrait / landscape displays)", 20, 208, 480, 18, s->fBold);
+    s->lvRes = MkListView(s, 1, p2, hInst, ID_RES_LV, 20, 230, 596, 104, s->fMain);
+    AddLvCol(s->lvRes, 0, L"Width", 74);
+    AddLvCol(s->lvRes, 1, L"Height", 74);
+    AddLvCol(s->lvRes, 2, L"Wallpaper", 428);
     for (const auto& rr : initial.resRules) ListViewAddRow3(s->lvRes, std::to_wstring(rr.width), std::to_wstring(rr.height), rr.wallpaper);
-    s->edResW = MkEdit(p2, hInst, ID_RES_W, L"1920", 18, 316, 58, 25, s->fMain, true);
-    MkLabel(p2, hInst, L"x", 80, 319, 14, 20, s->fSub);
-    s->edResH = MkEdit(p2, hInst, ID_RES_H, L"1080", 94, 316, 58, 25, s->fMain, true);
-    s->edResWp = MkEdit(p2, hInst, ID_RES_WP, L"", 160, 316, 228, 25, s->fMain);
-    MkBtn(p2, hInst, ID_RES_BR, L"...", 392, 315, 36, 27, s->fMain);
-    MkBtn(p2, hInst, ID_RES_ADD, L"Add", 434, 315, 76, 27, s->fMain);
-    MkBtn(p2, hInst, ID_RES_DEL, L"Remove", 516, 315, 86, 27, s->fMain);
+    s->edResW = MkEdit(s, 1, p2, hInst, ID_RES_W, L"1920", 20, 342, 60, 30, s->fMain, true);
+    MkLabel(p2, hInst, L"x", 84, 348, 14, 20, s->fSub);
+    s->edResH = MkEdit(s, 1, p2, hInst, ID_RES_H, L"1080", 98, 342, 60, 30, s->fMain, true);
+    s->edResWp = MkEdit(s, 1, p2, hInst, ID_RES_WP, L"", 166, 342, 238, 30, s->fMain);
+    MkBtn(p2, hInst, ID_RES_BR, L"...", 412, 342, 36, 30, s->fMain);
+    MkBtn(p2, hInst, ID_RES_ADD, L"Add", 456, 342, 74, 30, s->fMain);
+    MkBtn(p2, hInst, ID_RES_DEL, L"Remove", 538, 342, 78, 30, s->fMain);
 
     // ---------------- TAB 3: FALLBACK & GENERAL ----------------
     HWND p3 = s->tabPanels[2];
-    s->chkAutoFb = MkCheck(p3, hInst, ID_CHK_AUTOFB, L"Automatically switch to fallback wallpaper on Public / untrusted Wi-Fi", initial.autoFallback, 18, 18, 560, 24, s->fMain);
-    MkLabel(p3, hInst, L"Fallback wallpaper (built-in Windows wallpapers or custom):", 18, 52, 460, 20, s->fBold);
-    s->cbFb = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL, 18, 76, 486, 220, p3, (HMENU)ID_FB_COMBO, hInst, nullptr);
-    SendMessageW(s->cbFb, WM_SETFONT, (WPARAM)s->fMain, TRUE);
+    s->chkAutoFb = MkCheck(p3, hInst, ID_CHK_AUTOFB, L"Automatically switch to fallback wallpaper on Public / untrusted Wi-Fi", initial.autoFallback, 20, 16, 596, 24, s->fMain);
+    MkLabel(p3, hInst, L"Fallback wallpaper (built-in Windows or custom)", 20, 50, 460, 18, s->fBold);
+    s->cbFb = MkCombo(s, p3, hInst, ID_FB_COMBO, false, 20, 72, 496, 30, 240, s->fMain);
     std::vector<std::wstring> winWps;
     CollectWindowsWallpapers(L"C:\\Windows\\Web\\Wallpaper", winWps);
     std::sort(winWps.begin(), winWps.end());
@@ -957,42 +1329,47 @@ void ShowNativeSettingsDialog(
             SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)initial.fallbackWallpaper.c_str());
         SetWindowTextW(s->cbFb, initial.fallbackWallpaper.c_str());
     }
-    MkBtn(p3, hInst, ID_FB_BROWSE, L"Browse...", 512, 75, 90, 28, s->fMain);
+    MkBtn(p3, hInst, ID_FB_BROWSE, L"Browse...", 524, 72, 92, 30, s->fMain);
 
-    s->thumbFb = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 18, 114, 224, 126, p3, (HMENU)ID_FB_THUMB, hInst, nullptr);
-    s->chkForceFb = MkCheck(p3, hInst, ID_CHK_FORCEFB, L"Force fallback wallpaper right now", initial.forceFallback, 262, 116, 330, 24, s->fMain);
-    s->chkPause = MkCheck(p3, hInst, ID_CHK_PAUSE, L"Pause auto-switching", initial.pauseAutoSwitching, 262, 146, 330, 24, s->fMain);
-    s->chkPauseFs = MkCheck(p3, hInst, ID_CHK_PAUSEFS, L"Pause video wallpapers on fullscreen apps/games", initial.pauseAnimatedOnFullscreen, 262, 176, 344, 24, s->fMain);
-    s->chkTray = MkCheck(p3, hInst, ID_CHK_TRAY, L"Show system tray icon (restart to apply)", initial.showTrayIcon, 262, 206, 330, 24, s->fMain);
-    MkLabel(p3, hInst, L"Event debounce (ms):", 262, 240, 146, 20, s->fMain);
-    s->edDebounce = MkEdit(p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 414, 237, 68, 24, s->fMain, true);
+    s->thumbFb = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 20, 118, 224, 126, p3, (HMENU)ID_FB_THUMB, hInst, nullptr);
+    s->chkForceFb = MkCheck(p3, hInst, ID_CHK_FORCEFB, L"Force fallback wallpaper right now", initial.forceFallback, 266, 122, 350, 26, s->fMain);
+    s->chkPause   = MkCheck(p3, hInst, ID_CHK_PAUSE,   L"Pause auto-switching", initial.pauseAutoSwitching, 266, 154, 350, 26, s->fMain);
+    s->chkPauseFs = MkCheck(p3, hInst, ID_CHK_PAUSEFS, L"Pause video wallpapers on fullscreen apps", initial.pauseAnimatedOnFullscreen, 266, 186, 350, 26, s->fMain);
+    s->chkTray    = MkCheck(p3, hInst, ID_CHK_TRAY,    L"Show system tray icon (restart to apply)", initial.showTrayIcon, 266, 218, 350, 26, s->fMain);
 
-    MkLabel(p3, hInst, L"Slideshow (min, 0=off):", 18, 256, 148, 20, s->fBold);
-    s->edSlideMin = MkEdit(p3, hInst, ID_SLIDE_MIN, std::to_wstring(initial.slideshowMinutes), 170, 253, 56, 24, s->fMain, true);
-    s->chkSlideShuf = MkCheck(p3, hInst, ID_SLIDE_SHUF, L"Shuffle Photos\\", initial.slideshowShuffle, 262, 268, 160, 22, s->fMain);
+    s->panelDividers[2].push_back(258);
 
-    MkLabel(p3, hInst, L"Save current setup as profile:", 18, 294, 220, 20, s->fBold);
-    s->cbProfile = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWN | CBS_AUTOHSCROLL | WS_VSCROLL, 18, 316, 260, 200, p3, (HMENU)ID_PROF_COMBO, hInst, nullptr);
-    SendMessageW(s->cbProfile, WM_SETFONT, (WPARAM)s->fMain, TRUE);
+    // Aligned Slideshow / Shuffle / Debounce row (Shuffle aligns cleanly with checkboxes at x=266!)
+    MkLabel(p3, hInst, L"Slideshow (min, 0=off):", 20, 276, 162, 20, s->fBold);
+    s->edSlideMin = MkEdit(s, 2, p3, hInst, ID_SLIDE_MIN, std::to_wstring(initial.slideshowMinutes), 184, 270, 60, 30, s->fMain, true);
+    s->chkSlideShuf = MkCheck(p3, hInst, ID_SLIDE_SHUF, L"Shuffle Photos/", initial.slideshowShuffle, 266, 272, 140, 26, s->fMain);
+    MkLabel(p3, hInst, L"Debounce (ms):", 448, 276, 98, 20, s->fMain);
+    s->edDebounce = MkEdit(s, 2, p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 550, 270, 66, 30, s->fMain, true);
+
+    s->panelDividers[2].push_back(312);
+
+    // Flush-right Profile row
+    MkLabel(p3, hInst, L"Save current setup as profile", 20, 320, 240, 18, s->fBold);
+    s->cbProfile = MkCombo(s, p3, hInst, ID_PROF_COMBO, false, 20, 342, 368, 30, 200, s->fMain);
     for (const auto& pr : initial.profiles) SendMessageW(s->cbProfile, CB_ADDSTRING, 0, (LPARAM)pr.name.c_str());
-    MkBtn(p3, hInst, ID_PROF_SAVE, L"Save Profile", 288, 315, 110, 27, s->fMain);
-    MkBtn(p3, hInst, ID_PROF_DEL, L"Delete Profile", 406, 315, 110, 27, s->fMain);
+    MkBtn(p3, hInst, ID_PROF_SAVE, L"Save Profile", 398, 342, 106, 30, s->fMain);
+    MkBtn(p3, hInst, ID_PROF_DEL, L"Delete Profile", 510, 342, 106, 30, s->fMain);
 
-    // Bottom action bar (includes Export / Import portable config JSON!)
-    MkBtn(s->hwnd, hInst, ID_BTN_FOLDER, L"Folder", 20, 478, 72, 34, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_LOG, L"Log", 98, 478, 56, 34, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_EXPORT, L"Export...", 160, 478, 80, 34, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_IMPORT, L"Import...", 246, 478, 80, 34, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_CANCEL, L"Cancel", 420, 478, 100, 34, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_SAVE, L"Save && Apply", 530, 478, 110, 34, s->fBold);
+    // Bottom action bar (aligned with panel edges x=22..658)
+    MkBtn(s->hwnd, hInst, ID_BTN_FOLDER, L"Folder", 22, 508, 72, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_LOG, L"Log", 102, 508, 58, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_EXPORT, L"Export...", 168, 508, 84, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_IMPORT, L"Import...", 260, 508, 84, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_CANCEL, L"Cancel", 442, 508, 96, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_SAVE, L"Save & Apply", 546, 508, 112, 36, s->fBold);
 
     // Enable Drag-and-Drop onto Settings window
     DragAcceptFiles(s->hwnd, TRUE);
 
-    // Load crisp WIC thumbnails in ~5 ms total!
-    RefreshThumb(s, s->thumbMain, s->bmpMain, s->vidMain, initial.mainWallpaper, 62, 34);
-    RefreshThumb(s, s->thumbSec, s->bmpSec, s->vidSec, initial.secondaryWallpaper, 62, 34);
-    RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, initial.fallbackWallpaper, 220, 122);
+    // Load crisp cover-fit WIC thumbnails in ~5 ms total!
+    RefreshThumb(s, s->thumbMain, s->bmpMain, s->vidMain, initial.mainWallpaper, 68, 38);
+    RefreshThumb(s, s->thumbSec, s->bmpSec, s->vidSec, initial.secondaryWallpaper, 68, 38);
+    RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, initial.fallbackWallpaper, 224, 126);
 
     ShowWindow(s->hwnd, SW_SHOW);
     UpdateWindow(s->hwnd);
