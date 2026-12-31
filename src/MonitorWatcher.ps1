@@ -203,12 +203,47 @@ function Save-WallpaperSettings {
     Move-Item -LiteralPath $tempPath -Destination $ConfigPath -Force
 }
 
-function Get-MonitorShortId {
+function Get-MonitorBaseId {
     param([string]$DevicePath)
 
     if ($DevicePath -match 'DISPLAY#([^#]+)#') { return $Matches[1] }
     if ($DevicePath -match 'DISPLAY\\([^\\]+)\\') { return $Matches[1] }
     return 'Unknown'
+}
+
+function Get-MonitorUid {
+    param([string]$DevicePath)
+
+    if ($DevicePath -match '(UID\d+)') { return $Matches[1] }
+    return ''
+}
+
+function Get-MonitorShortId {
+    param([string]$DevicePath, [switch]$ForceUid)
+
+    $base = Get-MonitorBaseId $DevicePath
+    $uid  = Get-MonitorUid $DevicePath
+    if ($uid -and ($ForceUid -or $base -eq 'Default_Monitor')) {
+        return "${base}_${uid}"
+    }
+    return $base
+}
+
+function Get-MonitorIdMap {
+    param($Monitors)
+
+    $counts = @{}
+    foreach ($m in @($Monitors)) {
+        $b = Get-MonitorBaseId $m.DevicePath
+        $counts[$b] = ([int]$counts[$b]) + 1
+    }
+    $map = @{}
+    foreach ($m in @($Monitors)) {
+        $b = Get-MonitorBaseId $m.DevicePath
+        $dup = ($counts[$b] -gt 1)
+        $map[$m.DevicePath] = Get-MonitorShortId -DevicePath $m.DevicePath -ForceUid:$dup
+    }
+    return $map
 }
 
 # ------------------------------------------------------------
@@ -509,6 +544,7 @@ function Update-WallShiftWallpapers {
         }
 
         $monitors = @($Desktop.GetMonitors())
+        $idMap = Get-MonitorIdMap -Monitors $monitors
         $activeMonitors = @($monitors | Where-Object {
             $_.HasBounds -and $_.Bounds.Right -gt $_.Bounds.Left -and $_.Bounds.Bottom -gt $_.Bounds.Top
         })
@@ -560,23 +596,31 @@ function Update-WallShiftWallpapers {
         else {
             foreach ($monitor in $monitors) {
                 $id = $monitor.DevicePath
-                $shortId = Get-MonitorShortId $id
+                $shortId = $idMap[$id]
+                $baseId  = Get-MonitorBaseId $id
                 $wallpaper = $null
 
-                if ($monitor.HasBounds) {
-                    $w = $monitor.Bounds.Right - $monitor.Bounds.Left
-                    $h = $monitor.Bounds.Bottom - $monitor.Bounds.Top
-                    foreach ($rule in $resRules) {
-                        if ($w -eq $rule.Width -and $h -eq $rule.Height) {
+                # Specific per-monitor rules (ShortId / unique UID) take priority over generic resolution rules.
+                foreach ($rule in $tvRules) {
+                    if ($shortId -eq $rule.ShortId) {
+                        $wallpaper = $rule.Wallpaper
+                        break
+                    }
+                }
+                if ($null -eq $wallpaper -and $baseId -ne $shortId) {
+                    foreach ($rule in $tvRules) {
+                        if ($baseId -eq $rule.ShortId) {
                             $wallpaper = $rule.Wallpaper
                             break
                         }
                     }
                 }
 
-                if ($null -eq $wallpaper) {
-                    foreach ($rule in $tvRules) {
-                        if ($shortId -eq $rule.ShortId) {
+                if ($null -eq $wallpaper -and $monitor.HasBounds) {
+                    $w = $monitor.Bounds.Right - $monitor.Bounds.Left
+                    $h = $monitor.Bounds.Bottom - $monitor.Bounds.Top
+                    foreach ($rule in $resRules) {
+                        if ($w -eq $rule.Width -and $h -eq $rule.Height) {
                             $wallpaper = $rule.Wallpaper
                             break
                         }
@@ -794,8 +838,10 @@ if ($OpenSettings) {
     $detected = @()
     try {
         $dw = [WallpaperInterop.DesktopWallpaper]::Create()
-        foreach ($m in @($dw.GetMonitors())) {
-            $sid = Get-MonitorShortId $m.DevicePath
+        $mons = @($dw.GetMonitors())
+        $imap = Get-MonitorIdMap -Monitors $mons
+        foreach ($m in $mons) {
+            $sid = $imap[$m.DevicePath]
             if ($sid -and $sid -ne 'Unknown' -and -not ($detected -contains $sid)) { $detected += $sid }
         }
         $dw.Dispose()
@@ -1593,8 +1639,10 @@ try {
         $cfgNow = Get-WallpaperSettings
         $detected = @()
         try {
-            foreach ($m in @($script:DesktopInterop.GetMonitors())) {
-                $sid = Get-MonitorShortId $m.DevicePath
+            $mons = @($script:DesktopInterop.GetMonitors())
+            $imap = Get-MonitorIdMap -Monitors $mons
+            foreach ($m in $mons) {
+                $sid = $imap[$m.DevicePath]
                 if ($sid -and $sid -ne 'Unknown' -and -not ($detected -contains $sid)) { $detected += $sid }
             }
         } catch {}

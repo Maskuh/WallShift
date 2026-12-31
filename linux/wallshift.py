@@ -529,12 +529,14 @@ def resolve_assignments(
 
     assignments: dict[str, str] = {}
     for m in monitors:
-        wp = matches_res_rule(m)
+        wp = None
+        # Specific per-monitor rules take priority over generic resolution rules.
+        for sid, rwp in tv_rules:
+            if sid in (m.short_id, m.connector):
+                wp = rwp
+                break
         if wp is None:
-            for sid, rwp in tv_rules:
-                if sid in (m.short_id, m.connector):
-                    wp = rwp
-                    break
+            wp = matches_res_rule(m)
         if wp is None:
             if pref_active:
                 if pref_id in (m.short_id, m.connector):
