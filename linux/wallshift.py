@@ -295,9 +295,20 @@ def get_monitors_gnome() -> list[Monitor]:
             # Use logical width/height divided by scale only when Mutter reports physical mode
             logical_w = max(1, int(round(lw / max(scale, 0.25))))
             logical_h = max(1, int(round(lh / max(scale, 0.25))))
-            v_clean = "" if mv.strip().lower() in ("", "unknown") else mv.strip()
-            p_clean = "" if mp.strip().lower() in ("", "unknown") else mp.strip()
-            short_id = f"{v_clean}{p_clean}" if (v_clean or p_clean) else conn
+            v_raw = mv.strip()
+            p_raw = mp.strip()
+            v_low = v_raw.lower()
+            p_low = p_raw.lower()
+            is_generic_virtual = (
+                v_low in ("", "unknown", "metavendor")
+                and p_low in ("", "unknown", "virtual remote monitor", "virtual monitor", "default monitor")
+            ) or "virtual" in p_low or "remote monitor" in p_low
+            if is_generic_virtual:
+                short_id = conn
+            else:
+                v_clean = "" if v_low in ("", "unknown") else v_raw
+                p_clean = "" if p_low in ("", "unknown") else p_raw
+                short_id = f"{v_clean}{p_clean}" if (v_clean or p_clean) else conn
             out.append(Monitor(
                 connector=conn,
                 short_id=short_id,
@@ -310,6 +321,14 @@ def get_monitors_gnome() -> list[Monitor]:
                 vendor=mv,
                 product=mp,
             ))
+
+        # Disambiguate any duplicate ShortIds (e.g. two identical physical displays)
+        counts: dict[str, int] = {}
+        for m in out:
+            counts[m.short_id] = counts.get(m.short_id, 0) + 1
+        for m in out:
+            if counts[m.short_id] > 1:
+                m.short_id = m.connector
         return out
     except Exception:
         return get_monitors_xrandr()
