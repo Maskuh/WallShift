@@ -173,6 +173,18 @@ class WallShiftTray:
 
         menu.append(Gtk.SeparatorMenuItem())
 
+        def _open_releases(*_a: Any) -> None:
+            import subprocess
+            subprocess.Popen(
+                ["xdg-open", "https://github.com/Maskuh/WallShift/releases"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        updates_item = Gtk.MenuItem(label="Check for updates...")
+        updates_item.connect("activate", _open_releases)
+        menu.append(updates_item)
+
         exit_item = Gtk.MenuItem(label="Exit WallShift")
         exit_item.connect("activate", lambda *_a: self.on_quit())
         menu.append(exit_item)

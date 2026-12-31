@@ -87,7 +87,8 @@ enum MenuCmd {
     CMD_TOGGLE_PAUSE = 1004,
     CMD_TOGGLE_ICONS = 1005,
     CMD_IDENTIFY = 1006,
-    CMD_EXIT = 1007,
+    CMD_UPDATES = 1007,
+    CMD_EXIT = 1008,
     CMD_MONITOR_BASE = 2000,
     CMD_MAINWP_BASE = 3000,
 };
@@ -1427,6 +1428,7 @@ static void ShowTrayMenu() {
     }
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)wpSub, L"Main monitor wallpaper");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, CMD_UPDATES, L"Check for updates...");
     AppendMenuW(menu, MF_STRING, CMD_EXIT, L"Exit WallShift");
 
     POINT pt{}; GetCursorPos(&pt);
@@ -1451,6 +1453,8 @@ static void ShowTrayMenu() {
         WriteLog(std::wstring(L"Desktop icons ") + (AreDesktopIconsVisible() ? L"shown" : L"hidden") + L" from tray menu.");
     } else if (cmd == CMD_IDENTIFY) {
         ShowIdentifyOverlays();
+    } else if (cmd == CMD_UPDATES) {
+        ShellExecuteW(nullptr, L"open", L"https://github.com/Maskuh/WallShift/releases", nullptr, nullptr, SW_SHOWNORMAL);
     } else if (cmd == CMD_EXIT) {
         DestroyWindow(g_hwnd);
     } else if (cmd >= CMD_MONITOR_BASE && cmd < CMD_MONITOR_BASE + g_menuMonitors.size()) {

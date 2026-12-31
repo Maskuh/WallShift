@@ -105,6 +105,12 @@ fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || true
 fi
+echo ""
+echo "WallShift installed!"
+echo "  Start service:          systemctl --user enable --now wallshift.service"
+echo "  GNOME video extension:  gnome-extensions enable wallshift-video@wallshift  (optional, Wayland)"
+echo "  Open Settings:          wallshift --settings"
+echo ""
 exit 0
 EOF
 chmod 755 "${PKG_ROOT}/DEBIAN/postinst"

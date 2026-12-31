@@ -2,7 +2,7 @@
 # Requires: Inno Setup 6 (https://jrsoftware.org/isinfo.php)
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.0'
+    [string]$Version = '2.0.0'
 )
 
 $ErrorActionPreference = 'Stop'
