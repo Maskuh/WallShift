@@ -398,7 +398,7 @@ def open_settings_dialog(
         pref_row.pack_start(btn_identify, False, False, 0)
     tab_displays.pack_start(pref_row, False, False, 0)
 
-    tab_displays.pack_start(make_label("Per-monitor rules (specific ShortId, optional fit override):", bold=True), False, False, 2)
+    tab_displays.pack_start(make_label("Per-monitor rules", bold=True), False, False, 2)
     store_rules = Gtk.ListStore(str, str, str)
     for r in current_cfg.get("TvMonitorRules", []):
         if isinstance(r, dict) and r.get("ShortId"):
@@ -432,7 +432,7 @@ def open_settings_dialog(
         cmb_rule_fit.append_text(rf)
     cmb_rule_fit.set_active(0)
     ent_rule_wp = Gtk.Entry()
-    ent_rule_wp.set_placeholder_text("Wallpaper path (or drop file)...")
+    ent_rule_wp.set_placeholder_text("Wallpaper path...")
     attach_file_drop(ent_rule_wp, lambda p: ent_rule_wp.set_text(_to_relative(base_dir, p)))
     btn_rule_br = Gtk.Button(label="...")
     btn_rule_add = Gtk.Button(label="Add")
@@ -488,7 +488,7 @@ def open_settings_dialog(
     tab_presets.set_border_width(16)
     notebook.append_page(tab_presets, Gtk.Label(label="Presets & Resolutions"))
 
-    tab_presets.pack_start(make_label("Tray quick-switch presets (leave empty to auto-list Photos/):", bold=True), False, False, 0)
+    tab_presets.pack_start(make_label("Tray quick-switch presets", bold=True), False, False, 0)
     store_pre = Gtk.ListStore(str, str)
     for p in current_cfg.get("MainWallpaperPresets", []):
         if isinstance(p, dict) and p.get("Label"):
@@ -537,7 +537,7 @@ def open_settings_dialog(
     pre_edit.pack_start(btn_pre_del, False, False, 0)
     tab_presets.pack_start(pre_edit, False, False, 0)
 
-    tab_presets.pack_start(make_label("Resolution rules (e.g. portrait/landscape displays):", bold=True), False, False, 4)
+    tab_presets.pack_start(make_label("Resolution rules", bold=True), False, False, 4)
     store_res = Gtk.ListStore(str, str, str)
     for rr in current_cfg.get("ResolutionRules", []):
         if isinstance(rr, dict):
@@ -590,7 +590,7 @@ def open_settings_dialog(
     tab_fb.set_border_width(16)
     notebook.append_page(tab_fb, Gtk.Label(label="Fallback & General"))
 
-    tab_fb.pack_start(make_label("Fallback wallpaper (system backgrounds or custom):", bold=True), False, False, 0)
+    tab_fb.pack_start(make_label("Fallback wallpaper", bold=True), False, False, 0)
     fb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     cmb_fb = Gtk.ComboBoxText.new_with_entry()
     sys_bgs = _list_system_backgrounds()
@@ -644,7 +644,7 @@ def open_settings_dialog(
     chk_pause_fs.set_active(bool(current_cfg.get("PauseAnimatedOnFullscreen", True)))
     chk_batt = Gtk.CheckButton(label="Pause video wallpapers on battery power")
     chk_batt.set_active(bool(current_cfg.get("PauseAnimatedOnBattery", True)))
-    chk_tray = Gtk.CheckButton(label="Show top-bar tray icon (restart service to apply)")
+    chk_tray = Gtk.CheckButton(label="Show top-bar tray icon")
     chk_tray.set_active(bool(current_cfg.get("ShowTrayIcon", True)))
     for w in (chk_force_fb, chk_pause, chk_pause_fs, chk_batt, chk_tray):
         toggles.pack_start(w, False, False, 0)
@@ -746,7 +746,7 @@ def open_settings_dialog(
     tab_net.pack_start(chk_auto_fb, False, False, 0)
 
     net_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-    net_hdr.pack_start(make_label("Connected, nearby & saved networks (double-click to toggle Trusted):", "muted"), True, True, 0)
+    net_hdr.pack_start(make_label("Connected, nearby & saved networks", "muted"), True, True, 0)
     btn_net_ref = Gtk.Button(label="Refresh")
     net_hdr.pack_end(btn_net_ref, False, False, 0)
     tab_net.pack_start(net_hdr, False, False, 0)

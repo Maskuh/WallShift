@@ -60,7 +60,7 @@
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static const wchar_t* WALLSHIFT_VERSION = L"2.4.3";
+static const wchar_t* WALLSHIFT_VERSION = L"2.4.4";
 
 // ------------------------------------------------------------
 // COM IDesktopWallpaper (Windows 8+)

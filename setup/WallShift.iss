@@ -1,7 +1,7 @@
 #define AppIdValue "{{8F3B6E2A-4D91-4C5E-A712-90B8C3D4E5F6}"
 #define AppName "WallShift"
 #ifndef AppVersion
-  #define AppVersion "2.4.3"
+  #define AppVersion "2.4.4"
 #endif
 
 [Setup]

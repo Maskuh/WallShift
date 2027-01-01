@@ -1557,7 +1557,7 @@ void ShowNativeSettingsDialog(
     }
     SendMessageW(s->cbFit, CB_SETCURSEL, fitIdx, 0);
 
-    MkLabel(p1, hInst, L"Per-monitor rules (specific ShortId, optional per-monitor fit override)", 20, 232, 540, 18, s->fBold);
+    MkLabel(p1, hInst, L"Per-monitor rules", 20, 232, 540, 18, s->fBold);
     s->lvRules = MkListView(s, 0, p1, hInst, ID_RULES_LV, 20, 254, 600, 134, s->fMain);
     AddLvCol(s->lvRules, 0, L"Monitor ID", 170);
     AddLvCol(s->lvRules, 1, L"Fit", 72);
@@ -1587,7 +1587,7 @@ void ShowNativeSettingsDialog(
 
     // ---------------- TAB 2: PRESETS & RESOLUTIONS ----------------
     HWND p2 = s->tabPanels[1];
-    MkLabel(p2, hInst, L"Tray quick-switch presets (leave empty to auto-list Photos/)", 20, 14, 520, 18, s->fBold);
+    MkLabel(p2, hInst, L"Tray quick-switch presets", 20, 14, 520, 18, s->fBold);
     s->lvPre = MkListView(s, 1, p2, hInst, ID_PRE_LV, 20, 36, 600, 134, s->fMain);
     AddLvCol(s->lvPre, 0, L"Label", 168);
     AddLvCol(s->lvPre, 1, L"Wallpaper", 412);
@@ -1600,7 +1600,7 @@ void ShowNativeSettingsDialog(
 
     s->panelDividers[1].push_back(224);
 
-    MkLabel(p2, hInst, L"Resolution rules (e.g. portrait / landscape displays)", 20, 236, 480, 18, s->fBold);
+    MkLabel(p2, hInst, L"Resolution rules", 20, 236, 480, 18, s->fBold);
     s->lvRes = MkListView(s, 1, p2, hInst, ID_RES_LV, 20, 258, 600, 130, s->fMain);
     AddLvCol(s->lvRes, 0, L"Width", 74);
     AddLvCol(s->lvRes, 1, L"Height", 74);
@@ -1616,7 +1616,7 @@ void ShowNativeSettingsDialog(
 
     // ---------------- TAB 3: FALLBACK & GENERAL ----------------
     HWND p3 = s->tabPanels[2];
-    MkLabel(p3, hInst, L"Fallback wallpaper (used when untrusted Wi-Fi or Force fallback is active)", 20, 16, 560, 18, s->fBold);
+    MkLabel(p3, hInst, L"Fallback wallpaper", 20, 16, 560, 18, s->fBold);
     s->cbFb = MkCombo(s, p3, hInst, ID_FB_COMBO, false, 20, 38, 500, 30, 240, s->fMain);
     std::vector<std::wstring> winWps;
     CollectWindowsWallpapers(L"C:\\Windows\\Web\\Wallpaper", winWps);
@@ -1634,19 +1634,19 @@ void ShowNativeSettingsDialog(
     s->chkPause   = MkCheck(p3, hInst, ID_CHK_PAUSE,   L"Pause auto-switching", initial.pauseAutoSwitching, 266, 107, 354, 24, s->fMain);
     s->chkPauseFs = MkCheck(p3, hInst, ID_CHK_PAUSEFS, L"Pause video wallpapers on fullscreen apps", initial.pauseAnimatedOnFullscreen, 266, 134, 354, 24, s->fMain);
     s->chkBatt    = MkCheck(p3, hInst, ID_CHK_BATT,    L"Pause video wallpapers on battery power", initial.pauseAnimatedOnBattery, 266, 161, 354, 24, s->fMain);
-    s->chkTray    = MkCheck(p3, hInst, ID_CHK_TRAY,    L"Show system tray icon (restart to apply)", initial.showTrayIcon, 266, 188, 354, 24, s->fMain);
+    s->chkTray    = MkCheck(p3, hInst, ID_CHK_TRAY,    L"Show system tray icon", initial.showTrayIcon, 266, 188, 354, 24, s->fMain);
 
     s->panelDividers[2].push_back(228);
 
     // Custom Lock Screen image picker (separate from Fallback!)
-    s->chkLockSync = MkCheck(p3, hInst, ID_CHK_LOCKSYNC, L"Sync custom image to Windows lock screen (leave blank to use Fallback)", initial.syncLockScreen, 20, 240, 560, 24, s->fBold);
+    s->chkLockSync = MkCheck(p3, hInst, ID_CHK_LOCKSYNC, L"Sync custom image to Windows lock screen", initial.syncLockScreen, 20, 240, 560, 24, s->fBold);
     s->edLockWp = MkEdit(s, 2, p3, hInst, ID_LOCK_EDIT, initial.lockScreenWallpaper, 20, 268, 500, 30, s->fMain);
     MkBtn(p3, hInst, ID_LOCK_BROWSE, L"Browse...", 528, 268, 92, 30, s->fMain);
 
     s->panelDividers[2].push_back(312);
 
     // Hotkeys & Debounce row
-    s->chkHotkeys = MkCheck(p3, hInst, ID_CHK_HOTKEYS, L"Global hotkeys (Ctrl+Alt+F fallback, H icons, I identify)", initial.enableHotkeys, 20, 326, 396, 26, s->fMain);
+    s->chkHotkeys = MkCheck(p3, hInst, ID_CHK_HOTKEYS, L"Global hotkeys", initial.enableHotkeys, 20, 326, 396, 26, s->fMain);
     MkLabel(p3, hInst, L"Debounce (ms):", 452, 330, 96, 20, s->fMain);
     s->edDebounce = MkEdit(s, 2, p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 554, 324, 66, 30, s->fMain, true);
 
@@ -1662,7 +1662,7 @@ void ShowNativeSettingsDialog(
     // ---------------- TAB 4: NETWORK ----------------
     HWND p4 = s->tabPanels[3];
     s->chkAutoFb = MkCheck(p4, hInst, ID_CHK_AUTOFB, L"Automatically switch to fallback wallpaper on Public / untrusted Wi-Fi", initial.autoFallback, 20, 16, 600, 24, s->fBold);
-    MkLabel(p4, hInst, L"Connected, nearby & saved networks (double-click any row to toggle Trusted)", 20, 52, 490, 18, s->fSub, ID_LBL_MUTED);
+    MkLabel(p4, hInst, L"Connected, nearby & saved networks", 20, 52, 490, 18, s->fSub, ID_LBL_MUTED);
     MkBtn(p4, hInst, ID_NET_REFRESH, L"Refresh", 530, 46, 90, 28, s->fMain);
 
     s->lvNets = MkListView(s, 3, p4, hInst, ID_NET_LV, 20, 82, 600, 300, s->fMain);

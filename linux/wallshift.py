@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-WALLSHIFT_VERSION = "2.4.3"
+WALLSHIFT_VERSION = "2.4.4"
 ANIMATED_EXTS = {".mp4", ".mov", ".wmv", ".m4v", ".gif"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 FIT_MODES = ("Fill", "Fit", "Stretch", "Center", "Span")
