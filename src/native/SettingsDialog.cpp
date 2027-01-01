@@ -362,7 +362,7 @@ static void PaintThumb(HDC hdc, RECT rc, HBITMAP bmp, bool isVid, HFONT font) {
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, CLR_MUTED);
         SelectObject(hdc, font);
-        DrawTextW(hdc, rw > 120 ? L"No preview" : L"—", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        DrawTextW(hdc, rw > 120 ? L"No preview" : L"\u2014", -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     }
 
     SelectClipRgn(hdc, nullptr);

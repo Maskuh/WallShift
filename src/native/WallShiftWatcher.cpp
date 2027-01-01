@@ -61,7 +61,7 @@
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static const wchar_t* WALLSHIFT_VERSION = L"2.3.0";
+static const wchar_t* WALLSHIFT_VERSION = L"2.3.1";
 
 // ------------------------------------------------------------
 // COM IDesktopWallpaper (Windows 8+)
@@ -1415,7 +1415,7 @@ static void CheckForUpdatesAsync() {
     std::thread([]() {
         std::wstring latestTag;
         DWORD status = 0;
-        HINTERNET hSess = WinHttpOpen(L"WallShift/2.3.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSess = WinHttpOpen(L"WallShift/2.3.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (hSess) {
             HINTERNET hConn = WinHttpConnect(hSess, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
             if (hConn) {
@@ -1560,7 +1560,7 @@ static void ShowIdentifyOverlays() {
     int idx = 1;
     for (const auto& m : mons) {
         if (!m.hasBounds) continue;
-        std::wstring sub = std::to_wstring(m.width()) + L"x" + std::to_wstring(m.height()) + (m.isPrimary ? L" · Primary" : L"");
+        std::wstring sub = std::to_wstring(m.width()) + L"x" + std::to_wstring(m.height()) + (m.isPrimary ? L" \u00B7 Primary" : L"");
         auto* d = new IdentifyData{ idx++, m.shortId, sub };
         HWND ov = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
