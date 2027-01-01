@@ -63,7 +63,7 @@ static const wchar_t* SETTINGS_CLASS = L"WallShiftNativeSettingsWnd";
 static const wchar_t* PANEL_CLASS    = L"WallShiftSettingsPanel";
 
 enum CtrlId {
-    ID_TAB1 = 101, ID_TAB2 = 102, ID_TAB3 = 103,
+    ID_TAB1 = 101, ID_TAB2 = 102, ID_TAB3 = 103, ID_TAB4 = 104,
     ID_MAIN_EDIT = 201, ID_MAIN_BROWSE = 202, ID_MAIN_THUMB = 203,
     ID_SEC_EDIT = 204, ID_SEC_BROWSE = 205, ID_SEC_THUMB = 206,
     ID_PREF_COMBO = 207, ID_IDENTIFY = 208,
@@ -74,7 +74,8 @@ enum CtrlId {
     ID_CHK_FORCEFB = 405, ID_CHK_PAUSE = 406, ID_CHK_PAUSEFS = 407, ID_CHK_TRAY = 408, ID_DEBOUNCE = 409,
     ID_FIT_COMBO = 410, ID_CHK_BATT = 411, ID_CHK_HOTKEYS = 412,
     ID_PROF_COMBO = 413, ID_PROF_SAVE = 414, ID_PROF_DEL = 415,
-    ID_CHK_LOCKSYNC = 416, ID_TRUSTED_EDIT = 417,
+    ID_CHK_LOCKSYNC = 416, ID_LOCK_EDIT = 417, ID_LOCK_BROWSE = 418,
+    ID_NET_LV = 450, ID_NET_REFRESH = 451, ID_NET_EDIT = 452, ID_NET_TRUST = 453, ID_NET_UNTRUST = 454,
     ID_BTN_FOLDER = 501, ID_BTN_LOG = 502, ID_BTN_EXPORT = 503, ID_BTN_IMPORT = 504, ID_BTN_CANCEL = 505, ID_BTN_SAVE = 506,
     ID_LBL_STATUS = 998, ID_LBL_MUTED = 999,
 };
@@ -94,15 +95,16 @@ struct State {
     void (*onIdentify)() = nullptr;
     void (*onSave)(const SettingsData&) = nullptr;
     void (*onImported)(const std::wstring&) = nullptr;
+    std::vector<SettingsNetworkItem> (*onListNetworks)() = nullptr;
 
     int activeTab = 0;
     HFONT fMain = nullptr, fBold = nullptr, fTitle = nullptr, fSub = nullptr;
     HBRUSH brMain = nullptr, brPanel = nullptr, brInput = nullptr, brPrev = nullptr;
 
-    HWND tab1Btn = nullptr, tab2Btn = nullptr, tab3Btn = nullptr;
-    HWND tabPanels[3]{};
-    std::vector<FrameRect> panelFrames[3];
-    std::vector<int> panelDividers[3];
+    HWND tab1Btn = nullptr, tab2Btn = nullptr, tab3Btn = nullptr, tab4Btn = nullptr;
+    HWND tabPanels[4]{};
+    std::vector<FrameRect> panelFrames[4];
+    std::vector<int> panelDividers[4];
 
     HWND edMain = nullptr, thumbMain = nullptr;
     HWND edSec = nullptr, thumbSec = nullptr;
@@ -112,10 +114,14 @@ struct State {
     HWND lvPre = nullptr, edPreLbl = nullptr, edPreWp = nullptr;
     HWND lvRes = nullptr, edResW = nullptr, edResH = nullptr, edResWp = nullptr;
 
-    HWND chkAutoFb = nullptr, edTrusted = nullptr, cbFb = nullptr, thumbFb = nullptr;
+    HWND cbFb = nullptr, thumbFb = nullptr;
     HWND chkForceFb = nullptr, chkPause = nullptr, chkPauseFs = nullptr, chkBatt = nullptr, chkTray = nullptr;
-    HWND chkHotkeys = nullptr, chkLockSync = nullptr, edDebounce = nullptr;
+    HWND chkHotkeys = nullptr, chkLockSync = nullptr, edLockWp = nullptr, edDebounce = nullptr;
     HWND cbProfile = nullptr;
+
+    HWND chkAutoFb = nullptr, lvNets = nullptr, edNetName = nullptr;
+    std::vector<std::wstring> trustedList;
+    std::vector<SettingsNetworkItem> netItems;
 
     HBITMAP bmpMain = nullptr, bmpSec = nullptr, bmpFb = nullptr;
     bool vidMain = false, vidSec = false, vidFb = false;
@@ -450,8 +456,29 @@ static LRESULT CALLBACK DarkCheckProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 static LRESULT CALLBACK FocusEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
     if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
         LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+        State* s = g_st;
         HWND par = GetParent(hwnd);
-        if (par) InvalidateRect(par, nullptr, FALSE);
+        if (s && par) {
+            // Invalidate ONLY the exact rounded border rect around this control (zero flicker!)
+            bool found = false;
+            for (int t = 0; t < 4 && !found; ++t) {
+                if (s->tabPanels[t] == par) {
+                    for (const auto& fr : s->panelFrames[t]) {
+                        if (fr.target == hwnd) {
+                            RECT inv = fr.rc;
+                            InflateRect(&inv, 2, 2);
+                            InvalidateRect(par, &inv, FALSE);
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!found) {
+                // Child edit inside editable ComboBox -> only repaint the combo itself
+                InvalidateRect(par, nullptr, FALSE);
+            }
+        }
         return r;
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
@@ -647,10 +674,55 @@ static std::wstring LvGetText(HWND lv, int row, int col) {
 
 static void SelectTab(State* s, int tab) {
     s->activeTab = tab;
-    for (int i = 0; i < 3; ++i) ShowWindow(s->tabPanels[i], i == tab ? SW_SHOW : SW_HIDE);
+    for (int i = 0; i < 4; ++i) ShowWindow(s->tabPanels[i], i == tab ? SW_SHOW : SW_HIDE);
     InvalidateRect(s->tab1Btn, nullptr, FALSE);
     InvalidateRect(s->tab2Btn, nullptr, FALSE);
     InvalidateRect(s->tab3Btn, nullptr, FALSE);
+    InvalidateRect(s->tab4Btn, nullptr, FALSE);
+}
+
+static bool IsNetworkTrusted(State* s, const std::wstring& name) {
+    std::wstring low = ToLow(name);
+    for (const auto& t : s->trustedList) {
+        std::wstring tl = ToLow(t);
+        if (!tl.empty() && (tl == low || low.find(tl) != std::wstring::npos)) return true;
+    }
+    return false;
+}
+
+static void SetNetworkTrusted(State* s, const std::wstring& name, bool trust) {
+    if (name.empty()) return;
+    std::wstring low = ToLow(name);
+    if (trust) {
+        if (!IsNetworkTrusted(s, name)) s->trustedList.push_back(name);
+    } else {
+        for (auto it = s->trustedList.begin(); it != s->trustedList.end();) {
+            std::wstring tl = ToLow(*it);
+            if (tl == low || low.find(tl) != std::wstring::npos) it = s->trustedList.erase(it);
+            else ++it;
+        }
+    }
+}
+
+static void PopulateNetworksList(State* s, bool rescan) {
+    if (!s || !s->lvNets) return;
+    if (rescan && s->onListNetworks) s->netItems = s->onListNetworks();
+    // Ensure manually added trusted entries always appear even if not currently in range
+    for (const auto& tn : s->trustedList) {
+        bool exists = false;
+        for (const auto& it : s->netItems) {
+            if (ToLow(it.name) == ToLow(tn)) { exists = true; break; }
+        }
+        if (!exists) s->netItems.push_back({ tn, L"Saved", L"Allowlist", true });
+    }
+    ListView_DeleteAllItems(s->lvNets);
+    for (auto& it : s->netItems) {
+        it.trusted = IsNetworkTrusted(s, it.name);
+        std::wstring trustStr = it.trusted ? L"Trusted (allowlist)"
+            : (it.category == L"Private" || it.category == L"Domain") ? it.category
+            : (it.category == L"Public" ? L"Public (untrusted)" : L"Not trusted");
+        ListViewAddRow3(s->lvNets, it.name, it.status, trustStr);
+    }
 }
 
 static std::wstring GetRuleFitText(HWND cb) {
@@ -731,7 +803,7 @@ static HWND MkEdit(State* s, int tabIdx, HWND parent, HINSTANCE hi, int id, cons
     HWND hw = CreateWindowExW(0, L"EDIT", text.c_str(), style, x + padX, y + 5, w - padX * 2, innerH, parent, (HMENU)(INT_PTR)id, hi, nullptr);
     SendMessageW(hw, WM_SETFONT, (WPARAM)font, TRUE);
     SetWindowSubclass(hw, FocusEditProc, 1, 0);
-    if (tabIdx >= 0 && tabIdx < 3) {
+    if (tabIdx >= 0 && tabIdx < 4) {
         s->panelFrames[tabIdx].push_back({ { x, y, x + w, y + h }, hw, false });
     }
     return hw;
@@ -782,7 +854,7 @@ static HWND MkListView(State* s, int tabIdx, HWND parent, HINSTANCE hi, int id, 
     SendMessageW(lv, WM_SETFONT, (WPARAM)font, TRUE);
     HWND hdr = ListView_GetHeader(lv);
     if (hdr) SetWindowSubclass(hdr, DarkHeaderProc, 1, 0);
-    if (tabIdx >= 0 && tabIdx < 3) {
+    if (tabIdx >= 0 && tabIdx < 4) {
         s->panelFrames[tabIdx].push_back({ { x, y, x + w, y + h }, lv, true });
     }
     return lv;
@@ -803,6 +875,7 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
     if (id == ID_TAB1) { SelectTab(s, 0); return 0; }
     if (id == ID_TAB2) { SelectTab(s, 1); return 0; }
     if (id == ID_TAB3) { SelectTab(s, 2); return 0; }
+    if (id == ID_TAB4) { SelectTab(s, 3); return 0; }
 
     if (id == ID_MAIN_EDIT && code == EN_CHANGE) { RefreshThumb(s, s->thumbMain, s->bmpMain, s->vidMain, GetText(s->edMain), 68, 38); return 0; }
     if (id == ID_SEC_EDIT && code == EN_CHANGE)  { RefreshThumb(s, s->thumbSec, s->bmpSec, s->vidSec, GetText(s->edSec), 68, 38); return 0; }
@@ -859,6 +932,41 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
                 SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)p.c_str());
             SetWindowTextW(s->cbFb, p.c_str());
             RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, p, 224, 126);
+        }
+        return 0;
+    }
+    if (id == ID_LOCK_BROWSE) {
+        std::wstring p = BrowseWallpaper(s->hwnd, s->rootDir, GetText(s->edLockWp));
+        if (!p.empty()) SetWindowTextW(s->edLockWp, MakeRelative(s->rootDir, p).c_str());
+        return 0;
+    }
+    if (id == ID_NET_REFRESH) {
+        PopulateNetworksList(s, true);
+        return 0;
+    }
+    if (id == ID_NET_TRUST) {
+        std::wstring nm = GetText(s->edNetName);
+        if (nm.empty()) {
+            int sel = ListView_GetNextItem(s->lvNets, -1, LVNI_SELECTED);
+            if (sel >= 0) nm = LvGetText(s->lvNets, sel, 0);
+        }
+        if (!nm.empty()) {
+            SetNetworkTrusted(s, nm, true);
+            SetWindowTextW(s->edNetName, L"");
+            PopulateNetworksList(s, false);
+        }
+        return 0;
+    }
+    if (id == ID_NET_UNTRUST) {
+        std::wstring nm = GetText(s->edNetName);
+        if (nm.empty()) {
+            int sel = ListView_GetNextItem(s->lvNets, -1, LVNI_SELECTED);
+            if (sel >= 0) nm = LvGetText(s->lvNets, sel, 0);
+        }
+        if (!nm.empty()) {
+            SetNetworkTrusted(s, nm, false);
+            SetWindowTextW(s->edNetName, L"");
+            PopulateNetworksList(s, false);
         }
         return 0;
     }
@@ -997,13 +1105,16 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
         out.syncLockScreen = (SendMessageW(s->chkLockSync, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.showTrayIcon = (SendMessageW(s->chkTray, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.debounceMs = (std::max)(0, (std::min)(5000, _wtoi(GetText(s->edDebounce).c_str())));
-        out.trustedNetworks = SplitComma(GetText(s->edTrusted));
+        std::wstring typedNet = GetText(s->edNetName);
+        if (!typedNet.empty()) SetNetworkTrusted(s, typedNet, true);
+        out.trustedNetworks = s->trustedList;
         static const wchar_t* fitNames[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
         int fsel = (int)SendMessageW(s->cbFit, CB_GETCURSEL, 0, 0);
         out.fitMode = (fsel >= 0 && fsel < 5) ? fitNames[fsel] : L"Fill";
         out.mainWallpaper = GetText(s->edMain);
         out.secondaryWallpaper = GetText(s->edSec);
         out.fallbackWallpaper = GetText(s->cbFb);
+        out.lockScreenWallpaper = GetText(s->edLockWp);
         out.profiles = s->data.profiles;
         int psel = (int)SendMessageW(s->cbPref, CB_GETCURSEL, 0, 0);
         if (psel > 0) {
@@ -1033,11 +1144,12 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
 
 static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     State* s = g_st;
+    if (msg == WM_ERASEBKGND) return 1; // Double-buffered WM_PAINT eliminates flicker completely!
     if (msg == WM_CTLCOLORSTATIC && s) {
         HDC hdc = (HDC)wp;
         HWND ctrl = (HWND)lp;
         SetBkColor(hdc, CLR_BG_PANEL);
-        SetTextColor(hdc, (GetDlgCtrlID(ctrl) == 999) ? CLR_MUTED : CLR_TEXT);
+        SetTextColor(hdc, (GetDlgCtrlID(ctrl) == ID_LBL_MUTED) ? CLR_MUTED : CLR_TEXT);
         return (LRESULT)s->brPanel;
     }
     if (msg == WM_CTLCOLOREDIT && s) {
@@ -1052,45 +1164,68 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetTextColor(hdc, CLR_TEXT);
         return (LRESULT)s->brInput;
     }
+    if (msg == WM_NOTIFY && s) {
+        auto* nmh = reinterpret_cast<NMHDR*>(lp);
+        if (nmh->idFrom == ID_NET_LV && nmh->code == NM_DBLCLK) {
+            int sel = ListView_GetNextItem(s->lvNets, -1, LVNI_SELECTED);
+            if (sel >= 0) {
+                std::wstring netName = LvGetText(s->lvNets, sel, 0);
+                if (!netName.empty()) {
+                    SetNetworkTrusted(s, netName, !IsNetworkTrusted(s, netName));
+                    PopulateNetworksList(s, false);
+                }
+            }
+            return 0;
+        }
+    }
     if (msg == WM_DRAWITEM && s) {
         auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
         if (dis->CtlID == ID_MAIN_THUMB) { PaintThumb(dis->hDC, dis->rcItem, s->bmpMain, s->vidMain, s->fSub); return TRUE; }
         if (dis->CtlID == ID_SEC_THUMB)  { PaintThumb(dis->hDC, dis->rcItem, s->bmpSec, s->vidSec, s->fSub); return TRUE; }
         if (dis->CtlID == ID_FB_THUMB)   { PaintThumb(dis->hDC, dis->rcItem, s->bmpFb, s->vidFb, s->fSub); return TRUE; }
-        bool isDanger = (dis->CtlID == ID_PROF_DEL || dis->CtlID == ID_RULE_DEL || dis->CtlID == ID_PRE_DEL || dis->CtlID == ID_RES_DEL);
+        bool isDanger = (dis->CtlID == ID_PROF_DEL || dis->CtlID == ID_RULE_DEL || dis->CtlID == ID_PRE_DEL || dis->CtlID == ID_RES_DEL || dis->CtlID == ID_NET_UNTRUST);
         DrawDarkButton(s, dis, s->fMain, false, false, false, isDanger);
         return TRUE;
     }
     if (msg == WM_COMMAND && s) return HandleCommand(s, wp, lp);
     if (msg == WM_PAINT && s) {
         PAINTSTRUCT ps{};
-        HDC hdc = BeginPaint(hwnd, &ps);
+        HDC screen = BeginPaint(hwnd, &ps);
         RECT rc{};
         GetClientRect(hwnd, &rc);
-        FillRect(hdc, &rc, s->brMain);
-        FillRoundRect(hdc, rc, 10, CLR_BG_PANEL, CLR_BORDER, 1);
+        int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+        HDC mem = CreateCompatibleDC(screen);
+        HBITMAP bmp = CreateCompatibleBitmap(screen, cw, ch);
+        HGDIOBJ oldBmp = SelectObject(mem, bmp);
+
+        FillRect(mem, &rc, s->brMain);
+        FillRoundRect(mem, rc, 10, CLR_BG_PANEL, CLR_BORDER, 1);
 
         int idx = -1;
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (s->tabPanels[i] == hwnd) { idx = i; break; }
         }
         if (idx >= 0) {
             HWND focus = GetFocus();
             for (const auto& fr : s->panelFrames[idx]) {
                 bool isFoc = (!fr.isListView && fr.target && fr.target == focus);
-                FillRoundRect(hdc, fr.rc, fr.isListView ? 6 : 7, CLR_BG_INPUT, isFoc ? CLR_ACCENT : CLR_BORDER, 1);
+                FillRoundRect(mem, fr.rc, fr.isListView ? 6 : 7, CLR_BG_INPUT, isFoc ? CLR_ACCENT : CLR_BORDER, 1);
             }
             if (!s->panelDividers[idx].empty()) {
                 HPEN pen = CreatePen(PS_SOLID, 1, CLR_DIVIDER);
-                HGDIOBJ op = SelectObject(hdc, pen);
+                HGDIOBJ op = SelectObject(mem, pen);
                 for (int dy : s->panelDividers[idx]) {
-                    MoveToEx(hdc, 20, dy, nullptr);
-                    LineTo(hdc, rc.right - 20, dy);
+                    MoveToEx(mem, 20, dy, nullptr);
+                    LineTo(mem, rc.right - 20, dy);
                 }
-                SelectObject(hdc, op);
+                SelectObject(mem, op);
                 DeleteObject(pen);
             }
         }
+        BitBlt(screen, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(mem);
         EndPaint(hwnd, &ps);
         return 0;
     }
@@ -1100,6 +1235,13 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     State* s = g_st;
     switch (msg) {
+    case WM_ERASEBKGND:
+        if (s) {
+            RECT rc{}; GetClientRect(hwnd, &rc);
+            FillRect((HDC)wp, &rc, s->brMain);
+            return 1;
+        }
+        break;
     case WM_CTLCOLORSTATIC:
         if (s) {
             HDC hdc = (HDC)wp;
@@ -1118,10 +1260,11 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (s) {
             auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
             bool primary = (dis->CtlID == ID_BTN_SAVE);
-            bool isTab = (dis->CtlID == ID_TAB1 || dis->CtlID == ID_TAB2 || dis->CtlID == ID_TAB3);
+            bool isTab = (dis->CtlID == ID_TAB1 || dis->CtlID == ID_TAB2 || dis->CtlID == ID_TAB3 || dis->CtlID == ID_TAB4);
             bool activeTab = (dis->CtlID == ID_TAB1 && s->activeTab == 0) ||
                 (dis->CtlID == ID_TAB2 && s->activeTab == 1) ||
-                (dis->CtlID == ID_TAB3 && s->activeTab == 2);
+                (dis->CtlID == ID_TAB3 && s->activeTab == 2) ||
+                (dis->CtlID == ID_TAB4 && s->activeTab == 3);
             HFONT f = (primary || activeTab) ? s->fBold : s->fMain;
             DrawDarkButton(s, dis, f, primary, activeTab, isTab, false);
             return TRUE;
@@ -1143,11 +1286,15 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                         SetWindowTextW(s->edRuleWp, MakeRelative(s->rootDir, path).c_str());
                     }
                 } else if (s->activeTab == 2) {
-                    std::wstring fp = path;
-                    if (SendMessageW(s->cbFb, CB_FINDSTRINGEXACT, -1, (LPARAM)fp.c_str()) == CB_ERR)
-                        SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)fp.c_str());
-                    SetWindowTextW(s->cbFb, fp.c_str());
-                    RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, fp, 224, 126);
+                    if (pt.y >= 340 && pt.y <= 430) {
+                        SetWindowTextW(s->edLockWp, MakeRelative(s->rootDir, path).c_str());
+                    } else {
+                        std::wstring fp = path;
+                        if (SendMessageW(s->cbFb, CB_FINDSTRINGEXACT, -1, (LPARAM)fp.c_str()) == CB_ERR)
+                            SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)fp.c_str());
+                        SetWindowTextW(s->cbFb, fp.c_str());
+                        RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, fp, 224, 126);
+                    }
                 }
             }
             DragFinish(hDrop);
@@ -1194,7 +1341,8 @@ void ShowNativeSettingsDialog(
     const SettingsData& initial,
     void (*onIdentify)(),
     void (*onSave)(const SettingsData& updated),
-    void (*onImported)(const std::wstring& importedPath)
+    void (*onImported)(const std::wstring& importedPath),
+    std::vector<SettingsNetworkItem> (*onListNetworks)()
 ) {
     if (g_st && g_st->hwnd && IsWindow(g_st->hwnd)) {
         ShowWindow(g_st->hwnd, SW_RESTORE);
@@ -1216,7 +1364,7 @@ void ShowNativeSettingsDialog(
         WNDCLASSEXW pc{ sizeof(pc) };
         pc.hInstance = hInst; pc.lpfnWndProc = PanelProc; pc.lpszClassName = PANEL_CLASS;
         pc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        pc.hbrBackground = CreateSolidBrush(CLR_BG_MAIN);
+        pc.hbrBackground = nullptr; // Double-buffered WM_PAINT
         RegisterClassExW(&pc);
         classesReg = true;
     }
@@ -1230,9 +1378,11 @@ void ShowNativeSettingsDialog(
     s->iconPath = iconPath;
     s->monitors = monitors;
     s->data = initial;
+    s->trustedList = initial.trustedNetworks;
     s->onIdentify = onIdentify;
     s->onSave = onSave;
     s->onImported = onImported;
+    s->onListNetworks = onListNetworks;
 
     s->fMain  = CreateFontW(-13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
     s->fBold  = CreateFontW(-13, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
@@ -1248,7 +1398,7 @@ void ShowNativeSettingsDialog(
     int sy = (GetSystemMetrics(SM_CYSCREEN) - winH) / 2;
 
     s->hwnd = CreateWindowExW(0, SETTINGS_CLASS, L"WallShift Settings",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
         sx, sy, winW, winH, owner, nullptr, hInst, nullptr);
     if (!s->hwnd) { delete s; g_st = nullptr; return; }
 
@@ -1272,13 +1422,14 @@ void ShowNativeSettingsDialog(
     std::wstring liveStatus = initial.statusText.empty() ? L"Configure per-monitor wallpapers, presets, profiles, and fallback." : initial.statusText;
     MkLabel(s->hwnd, hInst, liveStatus.c_str(), 24, 44, 620, 20, s->fSub, initial.statusText.empty() ? ID_LBL_MUTED : ID_LBL_STATUS);
 
-    // Tab strip (no mnemonic underscores via DT_NOPREFIX!)
-    s->tab1Btn = MkBtn(s->hwnd, hInst, ID_TAB1, L"Displays", 22, 74, 128, 36, s->fBold);
-    s->tab2Btn = MkBtn(s->hwnd, hInst, ID_TAB2, L"Presets & Resolutions", 156, 74, 178, 36, s->fMain);
-    s->tab3Btn = MkBtn(s->hwnd, hInst, ID_TAB3, L"Fallback & General", 340, 74, 162, 36, s->fMain);
+    // 4-Tab strip (no mnemonic underscores via DT_NOPREFIX!)
+    s->tab1Btn = MkBtn(s->hwnd, hInst, ID_TAB1, L"Displays", 22, 74, 114, 36, s->fBold);
+    s->tab2Btn = MkBtn(s->hwnd, hInst, ID_TAB2, L"Presets & Resolutions", 142, 74, 174, 36, s->fMain);
+    s->tab3Btn = MkBtn(s->hwnd, hInst, ID_TAB3, L"Fallback & General", 322, 74, 156, 36, s->fMain);
+    s->tab4Btn = MkBtn(s->hwnd, hInst, ID_TAB4, L"Network", 484, 74, 108, 36, s->fMain);
 
-    for (int i = 0; i < 3; ++i) {
-        s->tabPanels[i] = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | (i == 0 ? WS_VISIBLE : 0),
+    for (int i = 0; i < 4; ++i) {
+        s->tabPanels[i] = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | WS_CLIPCHILDREN | (i == 0 ? WS_VISIBLE : 0),
             22, 108, 640, 446, s->hwnd, nullptr, hInst, nullptr);
     }
 
@@ -1382,13 +1533,8 @@ void ShowNativeSettingsDialog(
 
     // ---------------- TAB 3: FALLBACK & GENERAL ----------------
     HWND p3 = s->tabPanels[2];
-    s->chkAutoFb = MkCheck(p3, hInst, ID_CHK_AUTOFB, L"Automatically switch to fallback wallpaper on Public / untrusted Wi-Fi", initial.autoFallback, 20, 14, 600, 24, s->fMain);
-
-    MkLabel(p3, hInst, L"Trusted Wi-Fi / networks (comma-separated, e.g. HomeWiFi, Hotspot)", 20, 44, 520, 18, s->fBold);
-    s->edTrusted = MkEdit(s, 2, p3, hInst, ID_TRUSTED_EDIT, JoinComma(initial.trustedNetworks), 20, 66, 600, 28, s->fMain);
-
-    MkLabel(p3, hInst, L"Fallback wallpaper (built-in Windows or custom)", 20, 104, 460, 18, s->fBold);
-    s->cbFb = MkCombo(s, p3, hInst, ID_FB_COMBO, false, 20, 126, 500, 30, 240, s->fMain);
+    MkLabel(p3, hInst, L"Fallback wallpaper (used when untrusted Wi-Fi or Force fallback is active)", 20, 16, 560, 18, s->fBold);
+    s->cbFb = MkCombo(s, p3, hInst, ID_FB_COMBO, false, 20, 38, 500, 30, 240, s->fMain);
     std::vector<std::wstring> winWps;
     CollectWindowsWallpapers(L"C:\\Windows\\Web\\Wallpaper", winWps);
     std::sort(winWps.begin(), winWps.end());
@@ -1398,20 +1544,26 @@ void ShowNativeSettingsDialog(
             SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)initial.fallbackWallpaper.c_str());
         SetWindowTextW(s->cbFb, initial.fallbackWallpaper.c_str());
     }
-    MkBtn(p3, hInst, ID_FB_BROWSE, L"Browse...", 528, 126, 92, 30, s->fMain);
+    MkBtn(p3, hInst, ID_FB_BROWSE, L"Browse...", 528, 38, 92, 30, s->fMain);
 
-    s->thumbFb = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 20, 170, 224, 126, p3, (HMENU)ID_FB_THUMB, hInst, nullptr);
-    s->chkForceFb = MkCheck(p3, hInst, ID_CHK_FORCEFB, L"Force fallback wallpaper right now", initial.forceFallback, 266, 166, 354, 24, s->fMain);
-    s->chkPause   = MkCheck(p3, hInst, ID_CHK_PAUSE,   L"Pause auto-switching", initial.pauseAutoSwitching, 266, 193, 354, 24, s->fMain);
-    s->chkPauseFs = MkCheck(p3, hInst, ID_CHK_PAUSEFS, L"Pause video wallpapers on fullscreen apps", initial.pauseAnimatedOnFullscreen, 266, 220, 354, 24, s->fMain);
-    s->chkBatt    = MkCheck(p3, hInst, ID_CHK_BATT,    L"Pause video wallpapers on battery power", initial.pauseAnimatedOnBattery, 266, 247, 354, 24, s->fMain);
-    s->chkTray    = MkCheck(p3, hInst, ID_CHK_TRAY,    L"Show system tray icon (restart to apply)", initial.showTrayIcon, 266, 274, 354, 24, s->fMain);
+    s->thumbFb = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 20, 84, 224, 126, p3, (HMENU)ID_FB_THUMB, hInst, nullptr);
+    s->chkForceFb = MkCheck(p3, hInst, ID_CHK_FORCEFB, L"Force fallback wallpaper right now", initial.forceFallback, 266, 80, 354, 24, s->fMain);
+    s->chkPause   = MkCheck(p3, hInst, ID_CHK_PAUSE,   L"Pause auto-switching", initial.pauseAutoSwitching, 266, 107, 354, 24, s->fMain);
+    s->chkPauseFs = MkCheck(p3, hInst, ID_CHK_PAUSEFS, L"Pause video wallpapers on fullscreen apps", initial.pauseAnimatedOnFullscreen, 266, 134, 354, 24, s->fMain);
+    s->chkBatt    = MkCheck(p3, hInst, ID_CHK_BATT,    L"Pause video wallpapers on battery power", initial.pauseAnimatedOnBattery, 266, 161, 354, 24, s->fMain);
+    s->chkTray    = MkCheck(p3, hInst, ID_CHK_TRAY,    L"Show system tray icon (restart to apply)", initial.showTrayIcon, 266, 188, 354, 24, s->fMain);
 
-    s->panelDividers[2].push_back(310);
+    s->panelDividers[2].push_back(228);
 
-    // Hotkeys, Lock Screen Sync & Debounce row
-    s->chkHotkeys  = MkCheck(p3, hInst, ID_CHK_HOTKEYS,  L"Hotkeys (Ctrl+Alt+F/H/I)", initial.enableHotkeys, 20, 326, 196, 26, s->fMain);
-    s->chkLockSync = MkCheck(p3, hInst, ID_CHK_LOCKSYNC, L"Sync fallback to lock screen", initial.syncLockScreen, 226, 326, 214, 26, s->fMain);
+    // Custom Lock Screen image picker (separate from Fallback!)
+    s->chkLockSync = MkCheck(p3, hInst, ID_CHK_LOCKSYNC, L"Sync custom image to Windows lock screen (leave blank to use Fallback)", initial.syncLockScreen, 20, 240, 560, 24, s->fBold);
+    s->edLockWp = MkEdit(s, 2, p3, hInst, ID_LOCK_EDIT, initial.lockScreenWallpaper, 20, 268, 500, 30, s->fMain);
+    MkBtn(p3, hInst, ID_LOCK_BROWSE, L"Browse...", 528, 268, 92, 30, s->fMain);
+
+    s->panelDividers[2].push_back(312);
+
+    // Hotkeys & Debounce row
+    s->chkHotkeys = MkCheck(p3, hInst, ID_CHK_HOTKEYS, L"Global hotkeys (Ctrl+Alt+F fallback, H icons, I identify)", initial.enableHotkeys, 20, 326, 396, 26, s->fMain);
     MkLabel(p3, hInst, L"Debounce (ms):", 452, 330, 96, 20, s->fMain);
     s->edDebounce = MkEdit(s, 2, p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 554, 324, 66, 30, s->fMain, true);
 
@@ -1423,6 +1575,22 @@ void ShowNativeSettingsDialog(
     for (const auto& pr : initial.profiles) SendMessageW(s->cbProfile, CB_ADDSTRING, 0, (LPARAM)pr.name.c_str());
     MkBtn(p3, hInst, ID_PROF_SAVE, L"Save Profile", 402, 398, 106, 30, s->fMain);
     MkBtn(p3, hInst, ID_PROF_DEL, L"Delete Profile", 514, 398, 106, 30, s->fMain);
+
+    // ---------------- TAB 4: NETWORK ----------------
+    HWND p4 = s->tabPanels[3];
+    s->chkAutoFb = MkCheck(p4, hInst, ID_CHK_AUTOFB, L"Automatically switch to fallback wallpaper on Public / untrusted Wi-Fi", initial.autoFallback, 20, 16, 600, 24, s->fBold);
+    MkLabel(p4, hInst, L"Connected, nearby & saved networks (double-click any row to toggle Trusted)", 20, 52, 490, 18, s->fSub, ID_LBL_MUTED);
+    MkBtn(p4, hInst, ID_NET_REFRESH, L"Refresh", 530, 46, 90, 28, s->fMain);
+
+    s->lvNets = MkListView(s, 3, p4, hInst, ID_NET_LV, 20, 82, 600, 300, s->fMain);
+    AddLvCol(s->lvNets, 0, L"Network / Wi-Fi", 296);
+    AddLvCol(s->lvNets, 1, L"Status", 112);
+    AddLvCol(s->lvNets, 2, L"Trust", 170);
+    PopulateNetworksList(s, true);
+
+    s->edNetName = MkEdit(s, 3, p4, hInst, ID_NET_EDIT, L"", 20, 398, 372, 30, s->fMain);
+    MkBtn(p4, hInst, ID_NET_TRUST, L"Trust / Add", 402, 398, 106, 30, s->fMain);
+    MkBtn(p4, hInst, ID_NET_UNTRUST, L"Untrust", 514, 398, 106, 30, s->fMain);
 
     // Bottom action bar (aligned with panel edges x=22..662)
     MkBtn(s->hwnd, hInst, ID_BTN_FOLDER, L"Folder", 22, 570, 72, 36, s->fMain);

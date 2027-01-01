@@ -135,6 +135,7 @@ def default_config() -> dict[str, Any]:
         "SyncLockScreen": False,
         "FitMode": "Fill",
         "FallbackWallpaper": find_default_linux_fallback(),
+        "LockScreenWallpaper": "",
         "MainWallpaper": "",
         "SecondaryWallpaper": "",
         "PreferredPrimaryId": "",
@@ -458,6 +459,63 @@ def is_on_battery() -> bool:
         except Exception:
             continue
     return saw_mains
+
+
+def list_known_networks() -> list[tuple[str, str, str]]:
+    """Return list of (name, status, category) tuples for active/nearby/saved networks."""
+    out: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+
+    def _add(name: str, status: str, cat: str) -> None:
+        nm = (name or "").strip()
+        if not nm:
+            return
+        low = nm.lower()
+        if low in seen or "identifying" in low or "unidentified" in low:
+            return
+        seen.add(low)
+        out.append((nm, status, cat))
+
+    if not shutil.which("nmcli"):
+        return out
+    try:
+        res = subprocess.run(
+            ["nmcli", "-t", "-f", "NAME,TYPE,STATE", "connection", "show"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if res.returncode == 0:
+            rows = []
+            for line in res.stdout.splitlines():
+                parts = line.split(":")
+                if len(parts) < 3:
+                    continue
+                name, ctype, state = parts[0], parts[1], parts[2]
+                if ctype in ("loopback", "bridge", "tun", "tap"):
+                    continue
+                is_active = (state == "activated")
+                status = "Connected" if is_active else "Saved"
+                cat = "Private" if (is_active and ctype == "802-3-ethernet") else ("Saved" if not is_active else "Wi-Fi")
+                rows.append((0 if is_active else 2, name, status, cat))
+            for _o, nm, st, ct in sorted(rows):
+                if st == "Connected":
+                    _add(nm, st, ct)
+            res2 = subprocess.run(
+                ["nmcli", "-t", "-f", "SSID,SECURITY", "dev", "wifi", "list", "--rescan", "no"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if res2.returncode == 0:
+                for line in res2.stdout.splitlines():
+                    parts = line.split(":", 1)
+                    if not parts or not parts[0].strip():
+                        continue
+                    sec = parts[1].strip() if len(parts) > 1 else ""
+                    _add(parts[0], "Nearby", "Saved" if sec and sec != "--" else "Public")
+            for _o, nm, st, ct in sorted(rows):
+                if st != "Connected":
+                    _add(nm, st, ct)
+    except Exception:
+        pass
+    return out
 
 
 def check_network_state(trusted_networks: list[str] | None = None) -> dict[str, Any]:
@@ -1438,6 +1496,7 @@ class WallShiftLinux:
             on_save=None if standalone else _on_save,
             on_identify=lambda: self.identify_monitors(use_main_loop=False),
             on_imported=None if standalone else _on_imported,
+            on_list_networks=list_known_networks,
         )
 
     def _check_updates(self) -> None:

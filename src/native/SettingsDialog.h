@@ -8,6 +8,13 @@ struct SettingsMonitorItem {
     std::wstring label;
 };
 
+struct SettingsNetworkItem {
+    std::wstring name;
+    std::wstring status;    // Connected, Nearby, Saved
+    std::wstring category;  // Private, Domain, Public, Saved
+    bool trusted = false;
+};
+
 struct SettingsTvRule { std::wstring shortId, wallpaper, fitMode; };
 struct SettingsResRule { int width = 0, height = 0; std::wstring wallpaper; };
 struct SettingsPreset { std::wstring label, wallpaper; };
@@ -34,6 +41,7 @@ struct SettingsData {
     int debounceMs = 150;
     std::wstring fitMode = L"Fill";          // Fill, Fit, Stretch, Center, Span
     std::wstring fallbackWallpaper;
+    std::wstring lockScreenWallpaper;        // Empty = use fallbackWallpaper
     std::wstring mainWallpaper;
     std::wstring secondaryWallpaper;
     std::wstring preferredPrimaryId;
@@ -47,7 +55,7 @@ struct SettingsData {
     bool statusFallback = false;
 };
 
-// Opens (or focuses if already open) the native dark 3-tab Settings window.
+// Opens (or focuses if already open) the native dark 4-tab Settings window.
 void ShowNativeSettingsDialog(
     HWND owner,
     HINSTANCE hInst,
@@ -59,5 +67,6 @@ void ShowNativeSettingsDialog(
     const SettingsData& initial,
     void (*onIdentify)(),
     void (*onSave)(const SettingsData& updated),
-    void (*onImported)(const std::wstring& importedPath)
+    void (*onImported)(const std::wstring& importedPath),
+    std::vector<SettingsNetworkItem> (*onListNetworks)()
 );

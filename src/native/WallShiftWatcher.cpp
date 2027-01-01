@@ -27,6 +27,7 @@
 #include <roapi.h>
 #include <wincodec.h>
 #include <winhttp.h>
+#include <wlanapi.h>
 #include <windows.storage.h>
 #include <windows.system.userprofile.h>
 #include "SettingsDialog.h"
@@ -56,10 +57,11 @@
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "wlanapi.lib")
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static const wchar_t* WALLSHIFT_VERSION = L"2.2.0";
+static const wchar_t* WALLSHIFT_VERSION = L"2.3.0";
 
 // ------------------------------------------------------------
 // COM IDesktopWallpaper (Windows 8+)
@@ -467,6 +469,7 @@ struct Config {
     int logMaxBytes = 1048576;
     std::wstring fitMode = L"Fill";
     std::wstring fallbackWallpaper;
+    std::wstring lockScreenWallpaper;
     std::wstring mainWallpaper;
     std::wstring secondaryWallpaper;
     std::wstring preferredPrimaryId;
@@ -630,6 +633,7 @@ static void LoadConfig() {
                 c.logMaxBytes = (std::max)(65536, gi(L"LogMaxBytes", 1048576));
                 c.fitMode = gs(L"FitMode", L"Fill");
                 c.fallbackWallpaper = gs(L"FallbackWallpaper", c.fallbackWallpaper);
+                c.lockScreenWallpaper = gs(L"LockScreenWallpaper", L"");
                 c.mainWallpaper = gs(L"MainWallpaper", L"");
                 c.secondaryWallpaper = gs(L"SecondaryWallpaper", L"");
                 c.preferredPrimaryId = gs(L"PreferredPrimaryId", L"");
@@ -1108,6 +1112,100 @@ static void StopNetworkWatch() {
     if (g_nlmWatch) { g_nlmWatch->Release(); g_nlmWatch = nullptr; }
 }
 
+static std::vector<SettingsNetworkItem> ListKnownNetworks() {
+    std::vector<SettingsNetworkItem> out;
+    std::set<std::wstring> seen;
+    auto addNet = [&](const std::wstring& name, const std::wstring& status, const std::wstring& cat) {
+        if (name.empty()) return;
+        std::wstring low = ToLower(name);
+        if (low.find(L"identifying") != std::wstring::npos || low.find(L"unidentified") != std::wstring::npos) return;
+        if (seen.count(low)) return;
+        seen.insert(low);
+        out.push_back({ name, status, cat, false });
+    };
+
+    // 1. Connected physical networks (Private / Domain / Public)
+    INetworkListManager* nlm = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL, __uuidof(INetworkListManager), (void**)&nlm)) && nlm) {
+        auto physicalGuids = GetPhysicalAdapterGuids();
+        IEnumNetworks* en = nullptr;
+        if (SUCCEEDED(nlm->GetNetworks(NLM_ENUM_NETWORK_CONNECTED, &en)) && en) {
+            INetwork* net = nullptr;
+            ULONG fetched = 0;
+            while (en->Next(1, &net, &fetched) == S_OK && fetched == 1) {
+                bool hasPhysical = physicalGuids.empty();
+                if (!physicalGuids.empty()) {
+                    IEnumNetworkConnections* conns = nullptr;
+                    if (SUCCEEDED(net->GetNetworkConnections(&conns)) && conns) {
+                        INetworkConnection* nc = nullptr;
+                        ULONG cf = 0;
+                        while (conns->Next(1, &nc, &cf) == S_OK && cf == 1) {
+                            GUID aid{};
+                            if (SUCCEEDED(nc->GetAdapterId(&aid))) {
+                                wchar_t gbuf[64]{};
+                                StringFromGUID2(aid, gbuf, 64);
+                                if (physicalGuids.count(ToLower(gbuf))) hasPhysical = true;
+                            }
+                            nc->Release();
+                        }
+                        conns->Release();
+                    }
+                }
+                if (hasPhysical) {
+                    BSTR bName = nullptr;
+                    net->GetName(&bName);
+                    std::wstring name = bName ? bName : L"";
+                    if (bName) SysFreeString(bName);
+                    NLM_NETWORK_CATEGORY cat = NLM_NETWORK_CATEGORY_PUBLIC;
+                    net->GetCategory(&cat);
+                    const wchar_t* catStr = (cat == NLM_NETWORK_CATEGORY_PRIVATE) ? L"Private" :
+                        (cat == NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED) ? L"Domain" : L"Public";
+                    addNet(name, L"Connected", catStr);
+                }
+                net->Release();
+            }
+            en->Release();
+        }
+        nlm->Release();
+    }
+
+    // 2. Nearby & Saved Wi-Fi SSIDs via native WLAN API
+    DWORD negVer = 0;
+    HANDLE hWlan = nullptr;
+    if (WlanOpenHandle(2, nullptr, &negVer, &hWlan) == ERROR_SUCCESS && hWlan) {
+        PWLAN_INTERFACE_INFO_LIST ifList = nullptr;
+        if (WlanEnumInterfaces(hWlan, nullptr, &ifList) == ERROR_SUCCESS && ifList) {
+            for (DWORD i = 0; i < ifList->dwNumberOfItems; ++i) {
+                const GUID& guid = ifList->InterfaceInfo[i].InterfaceGuid;
+                // Nearby Wi-Fi networks
+                PWLAN_AVAILABLE_NETWORK_LIST avail = nullptr;
+                if (WlanGetAvailableNetworkList(hWlan, &guid, 0, nullptr, &avail) == ERROR_SUCCESS && avail) {
+                    for (DWORD j = 0; j < avail->dwNumberOfItems; ++j) {
+                        const auto& n = avail->Network[j];
+                        if (n.dot11Ssid.uSSIDLength == 0) continue;
+                        std::string s(reinterpret_cast<const char*>(n.dot11Ssid.ucSSID), n.dot11Ssid.uSSIDLength);
+                        std::wstring ws = Utf8ToWide(s);
+                        addNet(ws, L"Nearby", n.bSecurityEnabled ? L"Saved" : L"Public");
+                    }
+                    WlanFreeMemory(avail);
+                }
+                // Saved Wi-Fi profiles
+                PWLAN_PROFILE_INFO_LIST profs = nullptr;
+                if (WlanGetProfileList(hWlan, &guid, nullptr, &profs) == ERROR_SUCCESS && profs) {
+                    for (DWORD j = 0; j < profs->dwNumberOfItems; ++j) {
+                        addNet(profs->ProfileInfo[j].strProfileName, L"Saved", L"Saved");
+                    }
+                    WlanFreeMemory(profs);
+                }
+            }
+            WlanFreeMemory(ifList);
+        }
+        WlanCloseHandle(hWlan, nullptr);
+    }
+
+    return out;
+}
+
 // ------------------------------------------------------------
 // Battery Power Check (#2) & Per-Monitor Fit Tile Renderer (#3)
 // ------------------------------------------------------------
@@ -1317,7 +1415,7 @@ static void CheckForUpdatesAsync() {
     std::thread([]() {
         std::wstring latestTag;
         DWORD status = 0;
-        HINTERNET hSess = WinHttpOpen(L"WallShift/2.2.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSess = WinHttpOpen(L"WallShift/2.3.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (hSess) {
             HINTERNET hConn = WinHttpConnect(hSess, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
             if (hConn) {
@@ -1651,10 +1749,14 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
         return;
     }
 
-    // Optional lock screen sync (#7)
-    if (g_cfg.syncLockScreen && !fbStatic.empty() && ToLower(fbStatic) != ToLower(g_lastLockSyncedPath)) {
-        g_lastLockSyncedPath = fbStatic;
-        SyncWindowsLockScreenAsync(fbStatic);
+    // Optional lock screen sync (#7 — custom image if chosen, else Fallback)
+    std::wstring lockTarget = !g_cfg.lockScreenWallpaper.empty()
+        ? ResolveAssetPath(g_rootDir, g_cfg.lockScreenWallpaper)
+        : fbStatic;
+    if (!FileExistsW(lockTarget)) lockTarget = fbStatic;
+    if (g_cfg.syncLockScreen && !lockTarget.empty() && ToLower(lockTarget) != ToLower(g_lastLockSyncedPath)) {
+        g_lastLockSyncedPath = lockTarget;
+        SyncWindowsLockScreenAsync(lockTarget);
     }
 
     std::wstring notes;
@@ -1749,6 +1851,7 @@ static void SaveFullSettings(const SettingsData& d) {
     setI(L"DebounceMs", d.debounceMs);
     setS(L"FitMode", d.fitMode);
     setS(L"FallbackWallpaper", d.fallbackWallpaper);
+    setS(L"LockScreenWallpaper", d.lockScreenWallpaper);
     setS(L"MainWallpaper", d.mainWallpaper);
     setS(L"SecondaryWallpaper", d.secondaryWallpaper);
     setS(L"PreferredPrimaryId", d.preferredPrimaryId);
@@ -1877,6 +1980,7 @@ static void LaunchSettingsUi() {
     init.debounceMs = g_cfg.debounceMs;
     init.fitMode = g_cfg.fitMode;
     init.fallbackWallpaper = g_cfg.fallbackWallpaper;
+    init.lockScreenWallpaper = g_cfg.lockScreenWallpaper;
     init.mainWallpaper = g_cfg.mainWallpaper;
     init.secondaryWallpaper = g_cfg.secondaryWallpaper;
     init.preferredPrimaryId = g_cfg.preferredPrimaryId;
@@ -1899,7 +2003,7 @@ static void LaunchSettingsUi() {
     init.statusFallback = g_lastUseFallback;
     init.statusText = modeStr + L"  \u00B7  " + g_lastNetSummary + L"  \u00B7  " + std::to_wstring(activeCnt) + (activeCnt == 1 ? L" monitor" : L" monitors") + (IsOnBatteryPower() ? L"  \u00B7  Battery" : L"");
 
-    ShowNativeSettingsDialog(nullptr, g_hInst, g_rootDir, g_configPath, g_logPath, g_iconPath, items, init, ShowIdentifyOverlays, OnSettingsSavedCallback, OnConfigImportedCallback);
+    ShowNativeSettingsDialog(nullptr, g_hInst, g_rootDir, g_configPath, g_logPath, g_iconPath, items, init, ShowIdentifyOverlays, OnSettingsSavedCallback, OnConfigImportedCallback, ListKnownNetworks);
 }
 
 // ------------------------------------------------------------
@@ -2044,6 +2148,7 @@ static void ShowTrayMenu() {
         sd.debounceMs = g_cfg.debounceMs;
         sd.trustedNetworks = g_cfg.trustedNetworks;
         sd.fallbackWallpaper = g_cfg.fallbackWallpaper;
+        sd.lockScreenWallpaper = g_cfg.lockScreenWallpaper;
         sd.mainWallpaper = pr.mainWallpaper;
         sd.secondaryWallpaper = pr.secondaryWallpaper;
         sd.preferredPrimaryId = pr.preferredPrimaryId;

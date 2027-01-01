@@ -158,6 +158,7 @@ def open_settings_dialog(
     on_save: Callable[[dict[str, Any]], None] | None = None,
     on_identify: Callable[[], None] | None = None,
     on_imported: Callable[[str], None] | None = None,
+    on_list_networks: Callable[[], list[tuple[str, str, str]]] | None = None,
 ) -> dict[str, Any] | None:
     import gi
     gi.require_version("Gtk", "3.0")
@@ -589,15 +590,6 @@ def open_settings_dialog(
     tab_fb.set_border_width(16)
     notebook.append_page(tab_fb, Gtk.Label(label="Fallback & General"))
 
-    chk_auto_fb = Gtk.CheckButton(label="Automatically switch to fallback wallpaper on open / untrusted Wi-Fi")
-    chk_auto_fb.set_active(bool(current_cfg.get("AutoFallbackOnUntrustedNetwork", True)))
-    tab_fb.pack_start(chk_auto_fb, False, False, 0)
-
-    tab_fb.pack_start(make_label("Trusted Wi-Fi / networks (comma-separated, e.g. HomeWiFi, Hotspot):", bold=True), False, False, 0)
-    ent_trusted = Gtk.Entry()
-    ent_trusted.set_text(", ".join(str(x) for x in current_cfg.get("TrustedNetworks", []) if str(x).strip()))
-    tab_fb.pack_start(ent_trusted, False, False, 0)
-
     tab_fb.pack_start(make_label("Fallback wallpaper (system backgrounds or custom):", bold=True), False, False, 0)
     fb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     cmb_fb = Gtk.ComboBoxText.new_with_entry()
@@ -742,6 +734,98 @@ def open_settings_dialog(
     )
 
     # ------------------------------------------------------------
+    # TAB 4: NETWORK
+    # ------------------------------------------------------------
+    tab_net = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    tab_net.set_border_width(16)
+    notebook.append_page(tab_net, Gtk.Label(label="Network"))
+
+    chk_auto_fb = Gtk.CheckButton(label="Automatically switch to fallback wallpaper on open / untrusted Wi-Fi")
+    chk_auto_fb.set_active(bool(current_cfg.get("AutoFallbackOnUntrustedNetwork", True)))
+    tab_net.pack_start(chk_auto_fb, False, False, 0)
+
+    net_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    net_hdr.pack_start(make_label("Connected, nearby & saved networks (double-click to toggle Trusted):", "muted"), True, True, 0)
+    btn_net_ref = Gtk.Button(label="Refresh")
+    net_hdr.pack_end(btn_net_ref, False, False, 0)
+    tab_net.pack_start(net_hdr, False, False, 0)
+
+    trusted_list: list[str] = [str(x).strip() for x in current_cfg.get("TrustedNetworks", []) if str(x).strip()]
+    store_nets = Gtk.ListStore(str, str, str)
+    net_cache: list[tuple[str, str, str]] = []
+
+    def _is_trusted(nm: str) -> bool:
+        nl = nm.lower()
+        return any((t.lower() == nl or t.lower() in nl) for t in trusted_list if t.strip())
+
+    def _set_trusted(nm: str, flag: bool) -> None:
+        if not nm:
+            return
+        nl = nm.lower()
+        if flag:
+            if not _is_trusted(nm):
+                trusted_list.append(nm)
+        else:
+            trusted_list[:] = [t for t in trusted_list if not (t.lower() == nl or t.lower() in nl)]
+
+    def _reload_nets(rescan: bool = False) -> None:
+        nonlocal net_cache
+        if rescan and on_list_networks is not None:
+            net_cache = list(on_list_networks())
+        rows = list(net_cache)
+        existing_low = {r[0].lower() for r in rows}
+        for tn in trusted_list:
+            if tn.lower() not in existing_low:
+                rows.append((tn, "Saved", "Allowlist"))
+        store_nets.clear()
+        for nm, st, ct in rows:
+            trust_lbl = "Trusted (allowlist)" if _is_trusted(nm) else (ct if ct in ("Private", "Domain") else ("Public (untrusted)" if ct == "Public" else "Not trusted"))
+            store_nets.append([nm, st, trust_lbl])
+
+    tv_nets = Gtk.TreeView(model=store_nets)
+    tv_nets.append_column(Gtk.TreeViewColumn("Network / Wi-Fi", Gtk.CellRendererText(), text=0))
+    tv_nets.append_column(Gtk.TreeViewColumn("Status", Gtk.CellRendererText(), text=1))
+    tv_nets.append_column(Gtk.TreeViewColumn("Trust", Gtk.CellRendererText(), text=2))
+    sw_nets = Gtk.ScrolledWindow()
+    sw_nets.set_min_content_height(180)
+    sw_nets.add(tv_nets)
+    tab_net.pack_start(sw_nets, True, True, 0)
+
+    def _on_net_dbl(_tv: Any, path: Any, _col: Any) -> None:
+        it = store_nets.get_iter(path)
+        nm = store_nets.get_value(it, 0)
+        _set_trusted(nm, not _is_trusted(nm))
+        _reload_nets(False)
+
+    tv_nets.connect("row-activated", _on_net_dbl)
+    btn_net_ref.connect("clicked", lambda *_a: _reload_nets(True))
+
+    net_edit = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+    ent_net_add = Gtk.Entry()
+    ent_net_add.set_placeholder_text("Optional: type network name...")
+    btn_net_trust = Gtk.Button(label="Trust / Add")
+    btn_net_untrust = Gtk.Button(label="Untrust")
+
+    def _net_btn(flag: bool) -> None:
+        nm = ent_net_add.get_text().strip()
+        if not nm:
+            _model, it = tv_nets.get_selection().get_selected()
+            if it:
+                nm = store_nets.get_value(it, 0)
+        if nm:
+            _set_trusted(nm, flag)
+            ent_net_add.set_text("")
+            _reload_nets(False)
+
+    btn_net_trust.connect("clicked", lambda *_a: _net_btn(True))
+    btn_net_untrust.connect("clicked", lambda *_a: _net_btn(False))
+    net_edit.pack_start(ent_net_add, True, True, 0)
+    net_edit.pack_start(btn_net_trust, False, False, 0)
+    net_edit.pack_start(btn_net_untrust, False, False, 0)
+    tab_net.pack_start(net_edit, False, False, 0)
+    _reload_nets(True)
+
+    # ------------------------------------------------------------
     # Bottom action bar
     # ------------------------------------------------------------
     bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -767,10 +851,11 @@ def open_settings_dialog(
             "SyncLockScreen": bool(current_cfg.get("SyncLockScreen", False)),
             "FitMode": cmb_fit.get_active_text() or "Fill",
             "FallbackWallpaper": cmb_fb.get_child().get_text().strip(),
+            "LockScreenWallpaper": str(current_cfg.get("LockScreenWallpaper", "") or ""),
             "MainWallpaper": ent_main.get_text().strip(),
             "SecondaryWallpaper": ent_sec.get_text().strip(),
             "PreferredPrimaryId": pref_out,
-            "TrustedNetworks": [t.strip() for t in ent_trusted.get_text().split(",") if t.strip()],
+            "TrustedNetworks": list(trusted_list),
             "KnownSecondaryIds": list(current_cfg.get("KnownSecondaryIds", [])),
             "TvMonitorRules": [
                 {"ShortId": r[0], "Wallpaper": r[2], **({"FitMode": r[1]} if r[1].lower() != "default" else {})}
