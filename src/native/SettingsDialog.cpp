@@ -1557,7 +1557,7 @@ void ShowNativeSettingsDialog(
     }
     SendMessageW(s->cbFit, CB_SETCURSEL, fitIdx, 0);
 
-    MkLabel(p1, hInst, L"Per-monitor rules (TV / specific ShortId, optional per-monitor fit override)", 20, 232, 540, 18, s->fBold);
+    MkLabel(p1, hInst, L"Per-monitor rules (specific ShortId, optional per-monitor fit override)", 20, 232, 540, 18, s->fBold);
     s->lvRules = MkListView(s, 0, p1, hInst, ID_RULES_LV, 20, 254, 600, 134, s->fMain);
     AddLvCol(s->lvRules, 0, L"Monitor ID", 170);
     AddLvCol(s->lvRules, 1, L"Fit", 72);

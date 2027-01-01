@@ -398,7 +398,7 @@ def open_settings_dialog(
         pref_row.pack_start(btn_identify, False, False, 0)
     tab_displays.pack_start(pref_row, False, False, 0)
 
-    tab_displays.pack_start(make_label("Per-monitor rules (TV / specific ShortId, optional fit override):", bold=True), False, False, 2)
+    tab_displays.pack_start(make_label("Per-monitor rules (specific ShortId, optional fit override):", bold=True), False, False, 2)
     store_rules = Gtk.ListStore(str, str, str)
     for r in current_cfg.get("TvMonitorRules", []):
         if isinstance(r, dict) and r.get("ShortId"):
