@@ -61,7 +61,7 @@
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static const wchar_t* WALLSHIFT_VERSION = L"2.3.1";
+static const wchar_t* WALLSHIFT_VERSION = L"2.3.2";
 
 // ------------------------------------------------------------
 // COM IDesktopWallpaper (Windows 8+)
@@ -1415,7 +1415,7 @@ static void CheckForUpdatesAsync() {
     std::thread([]() {
         std::wstring latestTag;
         DWORD status = 0;
-        HINTERNET hSess = WinHttpOpen(L"WallShift/2.3.1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        HINTERNET hSess = WinHttpOpen(L"WallShift/2.3.2", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (hSess) {
             HINTERNET hConn = WinHttpConnect(hSess, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
             if (hConn) {
@@ -1673,6 +1673,7 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
     } else {
         for (const auto& m : mons) {
             if (!m.hasBounds) {
+                hadUnbounded = true;
                 skipped.push_back(m.shortId);
                 continue;
             }
@@ -1745,7 +1746,11 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
         }
     }
     if (!forceApply && sig == g_lastSig) {
-        if (hadUnbounded && g_settleAttempts < 3) { ++g_settleAttempts; SetTimer(g_hwnd, TIMER_SETTLE, 600, nullptr); }
+        if (hadUnbounded && g_settleAttempts < 5) {
+            UINT delayMs = (g_settleAttempts == 0) ? 600 : (g_settleAttempts == 1 ? 1200 : 2000);
+            ++g_settleAttempts;
+            SetTimer(g_hwnd, TIMER_SETTLE, delayMs, nullptr);
+        }
         return;
     }
 
@@ -1815,11 +1820,17 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
         }
     }
 
-    g_lastSig = sig;
+    g_lastSig = (!useFb && assignments.empty() && hadUnbounded) ? L"" : sig;
     g_lastUseFallback = useFb;
     g_lastAssignments = assignments;
-    if (!hadUnbounded) { g_settleAttempts = 0; KillTimer(g_hwnd, TIMER_SETTLE); }
-    else if (g_settleAttempts < 3) { ++g_settleAttempts; SetTimer(g_hwnd, TIMER_SETTLE, 600, nullptr); }
+    if (!hadUnbounded) {
+        g_settleAttempts = 0;
+        KillTimer(g_hwnd, TIMER_SETTLE);
+    } else if (g_settleAttempts < 5) {
+        UINT delayMs = (g_settleAttempts == 0) ? 600 : (g_settleAttempts == 1 ? 1200 : 2000);
+        ++g_settleAttempts;
+        SetTimer(g_hwnd, TIMER_SETTLE, delayMs, nullptr);
+    }
 
     ULONGLONG ms = GetTickCount64() - t0;
     std::wstring mode = useFb ? L"Fallback" : L"Normal";
