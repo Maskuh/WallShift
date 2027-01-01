@@ -1,8 +1,7 @@
 // ============================================================
 // WallShiftWatcher.cpp
-// Pure native Win32 C++17 watcher, tray icon, rule engine, and video daemon launcher.
-// Zero PowerShell, zero .NET, zero WPF running in the background (~3-6 MB static RAM).
-// Opens MonitorWatcher.ps1 -OpenSettings strictly on-demand when clicking "Settings...".
+// Pure native Win32 C++17 watcher, tray icon, rule engine, Settings UI, and video daemon launcher.
+// Zero PowerShell, zero .NET, zero WPF running in the background (~2-4 MB static RAM).
 // ============================================================
 
 #ifndef UNICODE
@@ -61,7 +60,7 @@
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static const wchar_t* WALLSHIFT_VERSION = L"2.3.2";
+static const wchar_t* WALLSHIFT_VERSION = L"2.4.0";
 
 // ------------------------------------------------------------
 // COM IDesktopWallpaper (Windows 8+)
@@ -520,11 +519,13 @@ static bool g_lastUseFallback = false;
 static bool g_lastNetFallback = false;
 static std::wstring g_lastNetSummary = L"unknown";
 static std::map<std::wstring, std::wstring> g_lastAssignments;
+static std::map<std::wstring, std::wstring> g_lastApplyPaths;
 static std::vector<std::pair<std::wstring, std::wstring>> g_menuMonitors; // (label, shortId)
 static std::vector<std::wstring> g_menuMainPaths;
 static int g_appliedFitPos = -1;
 static std::wstring g_lastLockSyncedPath;
 static bool g_hotkeysActive = false;
+static ULONGLONG g_lastSelfSaveTick = 0;
 
 static std::wstring g_pendingReason;
 static bool g_pendingRefreshNet = false;
@@ -725,6 +726,7 @@ static void SaveConfigBool(const wchar_t* key, bool val) {
         DWORD wr = 0;
         WriteFile(fh, out.data(), (DWORD)out.size(), &wr, nullptr);
         CloseHandle(fh);
+        g_lastSelfSaveTick = GetTickCount64();
         MoveFileExW(tmp.c_str(), g_configPath.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
 }
@@ -749,6 +751,7 @@ static void SaveConfigString(const wchar_t* key, const std::wstring& val) {
         DWORD wr = 0;
         WriteFile(fh, out.data(), (DWORD)out.size(), &wr, nullptr);
         CloseHandle(fh);
+        g_lastSelfSaveTick = GetTickCount64();
         MoveFileExW(tmp.c_str(), g_configPath.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
 }
@@ -1004,7 +1007,7 @@ static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::w
         bool allowlisted = false;
         for (const auto& t : g_cfg.trustedNetworks) {
             std::wstring tl = ToLower(t);
-            if (!tl.empty() && (nameLow == tl || nameLow.find(tl) != std::wstring::npos)) {
+            if (!tl.empty() && nameLow == tl) {
                 allowlisted = true;
                 break;
             }
@@ -1218,7 +1221,7 @@ static bool IsOnBatteryPower() {
 static std::wstring RenderMonitorFitTile(const std::wstring& srcPath, const std::wstring& fitMode, const std::wstring& shortId, int tw, int th) {
     if (tw <= 0 || th <= 0 || !FileExistsW(srcPath) || IsAnimatedExt(srcPath)) return srcPath;
     std::wstring fm = ToLower(fitMode);
-    if (fm.empty() || fm == L"default" || fm == ToLower(g_cfg.fitMode)) return srcPath;
+    if (fm.empty() || fm == L"default" || fm == L"span" || fm == ToLower(g_cfg.fitMode)) return srcPath;
 
     wchar_t la[MAX_PATH]{};
     std::wstring cacheDir = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)
@@ -1263,25 +1266,32 @@ static std::wstring RenderMonitorFitTile(const std::wstring& srcPath, const std:
                 SUCCEEDED(scaler->Initialize(frame, dw, dh, WICBitmapInterpolationModeHighQualityCubic)) &&
                 SUCCEEDED(factory->CreateFormatConverter(&conv)) &&
                 SUCCEEDED(conv->Initialize(scaler, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
-                std::vector<BYTE> srcBuf((size_t)dw * dh * 4);
+                // Clip source rect directly so Center mode on large images (e.g. 5K PNG) never allocates full RGBA.
+                int ox = (tw - (int)dw) / 2;
+                int oy = (th - (int)dh) / 2;
+                int sx0 = (std::max)(0, -ox);
+                int sy0 = (std::max)(0, -oy);
+                int dx0 = (std::max)(0, ox);
+                int dy0 = (std::max)(0, oy);
+                int copyW = (std::min)((int)dw - sx0, tw - dx0);
+                int copyH = (std::min)((int)dh - sy0, th - dy0);
                 std::vector<BYTE> dstBuf((size_t)tw * th * 4);
                 // Dark background #101219 in BGRA
                 for (size_t i = 0; i < (size_t)tw * th; ++i) {
                     dstBuf[i * 4 + 0] = 25; dstBuf[i * 4 + 1] = 18; dstBuf[i * 4 + 2] = 16; dstBuf[i * 4 + 3] = 255;
                 }
-                if (SUCCEEDED(conv->CopyPixels(nullptr, dw * 4, (UINT)srcBuf.size(), srcBuf.data()))) {
-                    int ox = (tw - (int)dw) / 2;
-                    int oy = (th - (int)dh) / 2;
-                    for (int y = 0; y < (int)dh; ++y) {
-                        int dy = y + oy;
-                        if (dy < 0 || dy >= th) continue;
-                        int sx0 = (std::max)(0, -ox);
-                        int dx0 = (std::max)(0, ox);
-                        int copyW = (std::min)((int)dw - sx0, tw - dx0);
-                        if (copyW > 0) {
-                            memcpy(&dstBuf[((size_t)dy * tw + dx0) * 4], &srcBuf[((size_t)y * dw + sx0) * 4], (size_t)copyW * 4);
+                bool copied = (copyW <= 0 || copyH <= 0);
+                if (!copied) {
+                    std::vector<BYTE> cropBuf((size_t)copyW * copyH * 4);
+                    WICRect cropRect{ sx0, sy0, copyW, copyH };
+                    if (SUCCEEDED(conv->CopyPixels(&cropRect, (UINT)copyW * 4, (UINT)cropBuf.size(), cropBuf.data()))) {
+                        for (int y = 0; y < copyH; ++y) {
+                            memcpy(&dstBuf[((size_t)(dy0 + y) * tw + dx0) * 4], &cropBuf[((size_t)y * copyW) * 4], (size_t)copyW * 4);
                         }
+                        copied = true;
                     }
+                }
+                if (copied) {
                     if (SUCCEEDED(factory->CreateStream(&stream)) &&
                         SUCCEEDED(stream->InitializeFromFilename(outPath.c_str(), GENERIC_WRITE)) &&
                         SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
@@ -1382,9 +1392,15 @@ static void SyncHotkeys() {
         g_hotkeysActive = false;
     }
     if (g_cfg.enableHotkeys) {
-        RegisterHotKey(g_hwnd, HOTKEY_FALLBACK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F');
-        RegisterHotKey(g_hwnd, HOTKEY_ICONS, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H');
-        RegisterHotKey(g_hwnd, HOTKEY_IDENTIFY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I');
+        if (!RegisterHotKey(g_hwnd, HOTKEY_FALLBACK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F')) {
+            WriteLog(L"WARNING: Could not register hotkey Ctrl+Alt+F (already in use by another app).");
+        }
+        if (!RegisterHotKey(g_hwnd, HOTKEY_ICONS, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H')) {
+            WriteLog(L"WARNING: Could not register hotkey Ctrl+Alt+H (already in use by another app).");
+        }
+        if (!RegisterHotKey(g_hwnd, HOTKEY_IDENTIFY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I')) {
+            WriteLog(L"WARNING: Could not register hotkey Ctrl+Alt+I (already in use by another app).");
+        }
         g_hotkeysActive = true;
     }
 }
@@ -1759,12 +1775,13 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
         ? ResolveAssetPath(g_rootDir, g_cfg.lockScreenWallpaper)
         : fbStatic;
     if (!FileExistsW(lockTarget)) lockTarget = fbStatic;
-    if (g_cfg.syncLockScreen && !lockTarget.empty() && ToLower(lockTarget) != ToLower(g_lastLockSyncedPath)) {
+    if (g_cfg.syncLockScreen && !lockTarget.empty() && (forceApply || ToLower(lockTarget) != ToLower(g_lastLockSyncedPath))) {
         g_lastLockSyncedPath = lockTarget;
         SyncWindowsLockScreenAsync(lockTarget);
     }
 
     std::wstring notes;
+    std::map<std::wstring, std::wstring> newApplyPaths;
     if (useFb) {
         StopVideoDaemon();
         if (g_dw) g_dw->SetWallpaper(nullptr, fbStatic.c_str());
@@ -1781,7 +1798,10 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
             auto it = assignments.find(m.devicePath);
             if (it == assignments.end()) continue;
             const std::wstring& target = it->second;
-            bool same = !forceApply && !g_lastUseFallback && g_lastAssignments.count(m.devicePath) && g_lastAssignments[m.devicePath] == target && !pauseForBattery;
+            auto fo = fitOverrides.find(m.devicePath);
+            std::wstring applyKey = target + ((fo != fitOverrides.end()) ? (L"[" + ToLower(fo->second) + L"]") : L"");
+            newApplyPaths[m.devicePath] = applyKey;
+            bool same = !forceApply && !g_lastUseFallback && g_lastApplyPaths.count(m.devicePath) && g_lastApplyPaths[m.devicePath] == applyKey && !pauseForBattery;
             if (same) continue;
 
             if (IsVideoExt(target) && m.hasBounds && !pauseForBattery && EnsureVideoDaemon()) {
@@ -1803,7 +1823,6 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
                     g_activeVideos.erase(m.devicePath);
                 }
                 std::wstring applyPath = IsAnimatedExt(target) ? animBackdrop : target;
-                auto fo = fitOverrides.find(m.devicePath);
                 if (!IsAnimatedExt(target) && fo != fitOverrides.end() && m.hasBounds) {
                     applyPath = RenderMonitorFitTile(applyPath, fo->second, m.shortId, m.width(), m.height());
                 }
@@ -1823,6 +1842,7 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
     g_lastSig = (!useFb && assignments.empty() && hadUnbounded) ? L"" : sig;
     g_lastUseFallback = useFb;
     g_lastAssignments = assignments;
+    g_lastApplyPaths = std::move(newApplyPaths);
     if (!hadUnbounded) {
         g_settleAttempts = 0;
         KillTimer(g_hwnd, TIMER_SETTLE);
@@ -1949,6 +1969,7 @@ static void SaveFullSettings(const SettingsData& d) {
         DWORD wr = 0;
         WriteFile(fh, out.data(), (DWORD)out.size(), &wr, nullptr);
         CloseHandle(fh);
+        g_lastSelfSaveTick = GetTickCount64();
         MoveFileExW(tmp.c_str(), g_configPath.c_str(), MOVEFILE_REPLACE_EXISTING);
     }
     LoadConfig();
@@ -1958,6 +1979,7 @@ static void OnConfigImportedCallback(const std::wstring& importedPath) {
     if (FileExistsW(importedPath)) {
         std::wstring tmp = g_configPath + L".tmp";
         if (CopyFileW(importedPath.c_str(), tmp.c_str(), FALSE)) {
+            g_lastSelfSaveTick = GetTickCount64();
             MoveFileExW(tmp.c_str(), g_configPath.c_str(), MOVEFILE_REPLACE_EXISTING);
             LoadConfig();
             SyncHotkeys();
@@ -2263,6 +2285,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         LaunchSettingsUi();
         return 0;
     case WM_CONFIG_CHANGED:
+        if (g_lastSelfSaveTick != 0 && (GetTickCount64() - g_lastSelfSaveTick) < 500) return 0;
         QueueUpdate(L"Config file changed", true, false, true);
         return 0;
     case WM_NETWORK_CHANGED:

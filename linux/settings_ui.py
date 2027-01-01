@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Dark 3-tab GTK3 Settings UI for WallShift Linux.
-Mirrors the Windows WallShift Settings window (Displays, Presets & Resolutions, Fallback & General).
+Dark 4-tab GTK3 Settings UI for WallShift Linux.
+Mirrors the Windows WallShift Settings window (Displays, Presets & Resolutions, Fallback & General, Network).
 """
 
 from __future__ import annotations
@@ -340,13 +340,11 @@ def open_settings_dialog(
     win.add(outer)
 
     outer.pack_start(make_label("WallShift Settings", "header-title"), False, False, 0)
-    if status_text:
-        outer.pack_start(make_label(status_text, "status-fb" if status_fallback else "status-ok"), False, False, 0)
-    else:
-        outer.pack_start(
-            make_label("Configure per-monitor wallpapers, presets, profiles, and fallback.", "header-sub"),
-            False, False, 0,
-        )
+    lbl_status = make_label(
+        status_text if status_text else "Configure per-monitor wallpapers, presets, profiles, and fallback.",
+        ("status-fb" if status_fallback else "status-ok") if status_text else "header-sub",
+    )
+    outer.pack_start(lbl_status, False, False, 0)
 
     notebook = Gtk.Notebook()
     outer.pack_start(notebook, True, True, 0)
@@ -509,6 +507,7 @@ def open_settings_dialog(
     ent_pre_lbl.set_width_chars(12)
     ent_pre_wp = Gtk.Entry()
     ent_pre_wp.set_placeholder_text("Wallpaper path...")
+    attach_file_drop(ent_pre_wp, lambda p: (ent_pre_wp.set_text(_to_relative(base_dir, p)), not ent_pre_lbl.get_text().strip() and ent_pre_lbl.set_text(Path(p).stem)))
     btn_pre_br = Gtk.Button(label="...")
     btn_pre_add = Gtk.Button(label="Add")
     btn_pre_del = Gtk.Button(label="Remove")
@@ -561,6 +560,7 @@ def open_settings_dialog(
     ent_rh.set_width_chars(6)
     ent_rwp = Gtk.Entry()
     ent_rwp.set_placeholder_text("Wallpaper path...")
+    attach_file_drop(ent_rwp, lambda p: ent_rwp.set_text(_to_relative(base_dir, p)))
     btn_rbr = Gtk.Button(label="...")
     btn_radd = Gtk.Button(label="Add")
     btn_rdel = Gtk.Button(label="Remove")
@@ -655,7 +655,8 @@ def open_settings_dialog(
     deb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
     deb_row.pack_start(make_label("Event debounce (ms):", bold=True), False, False, 0)
     spin_deb = Gtk.SpinButton.new_with_range(0, 5000, 50)
-    spin_deb.set_value(max(0, min(5000, int(current_cfg.get("DebounceMs", 150) or 150))))
+    raw_deb = current_cfg.get("DebounceMs", 150)
+    spin_deb.set_value(max(0, min(5000, 150 if raw_deb is None else int(raw_deb))))
     deb_row.pack_start(spin_deb, False, False, 0)
     deb_row.pack_start(make_label("Supports PNG, JPG, WebP, GIF & looping MP4 / MOV / M4V", "muted"), True, True, 4)
     tab_fb.pack_start(deb_row, False, False, 2)
@@ -709,9 +710,11 @@ def open_settings_dialog(
             if str(existing.get("Name", "")).lower() == name.lower():
                 profiles_list[i] = snap
                 _reload_prof_combo(name)
+                lbl_status.set_text(f"Updated profile '{name}' (click Save & Apply to persist)")
                 return
         profiles_list.append(snap)
         _reload_prof_combo(name)
+        lbl_status.set_text(f"Saved profile '{name}' (click Save & Apply to persist)")
 
     def _del_profile(*_a: Any) -> None:
         name = (cmb_prof.get_child().get_text() or "").strip().lower()
@@ -756,7 +759,7 @@ def open_settings_dialog(
 
     def _is_trusted(nm: str) -> bool:
         nl = nm.lower()
-        return any((t.lower() == nl or t.lower() in nl) for t in trusted_list if t.strip())
+        return any(t.lower() == nl for t in trusted_list if t.strip())
 
     def _set_trusted(nm: str, flag: bool) -> None:
         if not nm:
@@ -766,7 +769,7 @@ def open_settings_dialog(
             if not _is_trusted(nm):
                 trusted_list.append(nm)
         else:
-            trusted_list[:] = [t for t in trusted_list if not (t.lower() == nl or t.lower() in nl)]
+            trusted_list[:] = [t for t in trusted_list if t.lower() != nl]
 
     def _reload_nets(rescan: bool = False) -> None:
         nonlocal net_cache
@@ -839,6 +842,12 @@ def open_settings_dialog(
 
     def _build_out_cfg() -> dict[str, Any]:
         _upsert_rule()
+        _add_pre()
+        _add_res()
+        typed_net = ent_net_add.get_text().strip()
+        if typed_net:
+            _set_trusted(typed_net, True)
+            ent_net_add.set_text("")
         pref_txt = (cmb_pref.get_active_text() or "").strip()
         pref_out = "" if pref_txt in ("", "(Auto)") else _raw_id_from_label(pref_txt)
         return {

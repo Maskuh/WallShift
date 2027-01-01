@@ -25,6 +25,7 @@ import argparse
 import dataclasses
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -34,6 +35,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+WALLSHIFT_VERSION = "2.4.0"
 ANIMATED_EXTS = {".mp4", ".mov", ".wmv", ".m4v", ".gif"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 FIT_MODES = ("Fill", "Fit", "Stretch", "Center", "Span")
@@ -461,6 +463,29 @@ def is_on_battery() -> bool:
     return saw_mains
 
 
+def _split_nmcli_terse(line: str) -> list[str]:
+    """Split a single `nmcli -t` line honoring `\\:` and `\\\\` escapes."""
+    parts: list[str] = []
+    cur: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "\\" and i + 1 < n:
+            cur.append(line[i + 1])
+            i += 2
+            continue
+        if ch == ":":
+            parts.append("".join(cur))
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    parts.append("".join(cur))
+    return parts
+
+
 def list_known_networks() -> list[tuple[str, str, str]]:
     """Return list of (name, status, category) tuples for active/nearby/saved networks."""
     out: list[tuple[str, str, str]] = []
@@ -486,7 +511,7 @@ def list_known_networks() -> list[tuple[str, str, str]]:
         if res.returncode == 0:
             rows = []
             for line in res.stdout.splitlines():
-                parts = line.split(":")
+                parts = _split_nmcli_terse(line)
                 if len(parts) < 3:
                     continue
                 name, ctype, state = parts[0], parts[1], parts[2]
@@ -505,7 +530,7 @@ def list_known_networks() -> list[tuple[str, str, str]]:
             )
             if res2.returncode == 0:
                 for line in res2.stdout.splitlines():
-                    parts = line.split(":", 1)
+                    parts = _split_nmcli_terse(line)
                     if not parts or not parts[0].strip():
                         continue
                     sec = parts[1].strip() if len(parts) > 1 else ""
@@ -521,23 +546,23 @@ def list_known_networks() -> list[tuple[str, str, str]]:
 def check_network_state(trusted_networks: list[str] | None = None) -> dict[str, Any]:
     if not shutil.which("nmcli"):
         return {"use_fallback": False, "reason": "nmcli not available", "summary": "unknown"}
-    trusted_low = [str(t).strip().lower() for t in (trusted_networks or []) if str(t).strip()]
+    trusted_low = {str(t).strip().lower() for t in (trusted_networks or []) if str(t).strip()}
     try:
         res = subprocess.run(
-            ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE,STATE", "connection", "show", "--active"],
+            ["nmcli", "-t", "-f", "NAME,UUID,TYPE,DEVICE,STATE", "connection", "show", "--active"],
             capture_output=True, text=True, timeout=5,
         )
         if res.returncode != 0:
             return {"use_fallback": False, "reason": "nmcli query failed", "summary": "unknown"}
         active = []
         for line in res.stdout.splitlines():
-            parts = line.split(":")
-            if len(parts) < 4:
+            parts = _split_nmcli_terse(line)
+            if len(parts) < 5:
                 continue
-            name, ctype, dev, state = parts[0], parts[1], parts[2], parts[3]
+            name, uuid, ctype, dev, state = parts[0], parts[1], parts[2], parts[3], parts[4]
             if state != "activated" or ctype in ("loopback", "bridge", "tun", "tap"):
                 continue
-            active.append((name, ctype, dev))
+            active.append((name, uuid, ctype, dev))
 
         if not active:
             return {"use_fallback": True, "reason": "No active physical network", "summary": "Offline"}
@@ -546,9 +571,9 @@ def check_network_state(trusted_networks: list[str] | None = None) -> dict[str, 
         reasons: list[str] = []
         details: list[str] = []
 
-        for name, ctype, dev in active:
+        for name, uuid, ctype, dev in active:
             nlow = name.lower()
-            allowlisted = any((t == nlow or t in nlow) for t in trusted_low)
+            allowlisted = nlow in trusted_low
             if allowlisted:
                 details.append(f"{dev}:{name}=Trusted")
                 continue
@@ -556,8 +581,9 @@ def check_network_state(trusted_networks: list[str] | None = None) -> dict[str, 
                 details.append(f"{dev}:{name}=Private(eth)")
                 continue
             if ctype == "802-11-wireless":
+                target_args = ["uuid", uuid] if uuid else ["--", name]
                 sec = subprocess.run(
-                    ["nmcli", "-g", "802-11-wireless-security.key-mgmt", "connection", "show", name],
+                    ["nmcli", "-g", "802-11-wireless-security.key-mgmt", "connection", "show", *target_args],
                     capture_output=True, text=True, timeout=5,
                 )
                 key_mgmt = sec.stdout.strip()
@@ -986,7 +1012,9 @@ def _apply_gnome(
     cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "wallshift"
     cache_dir.mkdir(parents=True, exist_ok=True)
     out_path = cache_dir / "gnome_composite.png"
-    canvas.save(out_path, format="PNG")
+    tmp_path = cache_dir / "gnome_composite.tmp.png"
+    canvas.save(tmp_path, format="PNG")
+    os.replace(tmp_path, out_path)
     _set_gnome_uri(out_path.resolve().as_uri(), "spanned")
 
 
@@ -995,7 +1023,7 @@ def _kill_swaybg_for_output(connector: str) -> None:
         return
     # Terminate any previous swaybg instance managing this exact connector
     subprocess.run(
-        ["pkill", "-f", f"swaybg -o {connector} "],
+        ["pkill", "-f", f"swaybg -o {re.escape(connector)} "],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -1374,6 +1402,7 @@ class WallShiftLinux:
         self.last_sig = ""
         self.last_summary = ""
         self.last_use_fallback = False
+        self.pause_on_fullscreen = True
         self.tray: Any = None
 
     def get_icon_path(self) -> str:
@@ -1391,7 +1420,7 @@ class WallShiftLinux:
     def _tray_state(self) -> dict[str, Any]:
         cfg = load_config(self.config_path, self.logger)
         mons = get_monitors(self.backend)
-        net = check_network_state()
+        net = check_network_state(cfg.get("TrustedNetworks"))
         use_fb, _rsn, assigned, fb_static = resolve_assignments(cfg, self.base_dir, mons, net)
         presets: list[tuple[str, str]] = []
         for p in cfg.get("MainWallpaperPresets", []):
@@ -1452,7 +1481,7 @@ class WallShiftLinux:
     def identify_monitors(self, use_main_loop: bool = False) -> None:
         cfg = load_config(self.config_path, self.logger)
         mons = get_monitors(self.backend)
-        net = check_network_state()
+        net = check_network_state(cfg.get("TrustedNetworks"))
         use_fb, _rsn, raw_assigned, fb_static = resolve_assignments(cfg, self.base_dir, mons, net)
         anim_backdrop = find_animated_backdrop(self.base_dir, fb_static)
         bg_map: dict[str, str] = {}
@@ -1480,30 +1509,37 @@ class WallShiftLinux:
             if self.tray is not None:
                 self.tray.rebuild_menu()
 
-        open_settings_dialog(
+        mons_now = get_monitors(self.backend)
+        net_now = check_network_state(cfg.get("TrustedNetworks"))
+        live_fb, _rsn, _asgn, _fbs = resolve_assignments(cfg, self.base_dir, mons_now, net_now)
+        updated = open_settings_dialog(
             base_dir=self.base_dir,
             current_cfg=cfg,
             detected_monitors=detected,
             icon_path=self.get_icon_path(),
             config_path=self.config_path,
             status_text=(
-                f"{'Fallback (manual)' if cfg.get('ForceFallbackWallpaper') else ('Fallback (auto)' if self.last_use_fallback else 'Normal')}"
-                f"  ·  {check_network_state(cfg.get('TrustedNetworks')).get('summary', 'unknown')}"
+                f"{'Fallback (manual)' if cfg.get('ForceFallbackWallpaper') else ('Fallback (auto)' if live_fb else 'Normal')}"
+                f"  ·  {net_now.get('summary', 'unknown')}"
                 f"  ·  {len(detected)} {'monitor' if len(detected) == 1 else 'monitors'}"
                 f"{'  ·  Battery' if is_on_battery() else ''}"
             ),
-            status_fallback=self.last_use_fallback,
+            status_fallback=live_fb,
             on_save=None if standalone else _on_save,
             on_identify=lambda: self.identify_monitors(use_main_loop=False),
             on_imported=None if standalone else _on_imported,
             on_list_networks=list_known_networks,
         )
+        if standalone and updated is not None:
+            save_config(self.config_path, updated)
+            self.logger.write("Settings saved from UI.")
+            self.apply(reason="Settings UI saved", force=True, daemon_mode=False)
 
     def _check_updates(self) -> None:
         import threading
         import urllib.request
 
-        cur_ver = (2, 2, 0)
+        cur_ver = tuple(int(p) for p in WALLSHIFT_VERSION.split(".") if p.isdigit())
 
         def _parse(tag: str) -> tuple[int, ...]:
             parts = [int(p) for p in tag.lstrip("vV").split(".") if p.isdigit()]
@@ -1518,16 +1554,16 @@ class WallShiftLinux:
             try:
                 req = urllib.request.Request(
                     "https://api.github.com/repos/Maskuh/WallShift/releases/latest",
-                    headers={"User-Agent": "WallShift/2.2.0"},
+                    headers={"User-Agent": f"WallShift/{WALLSHIFT_VERSION}"},
                 )
                 with urllib.request.urlopen(req, timeout=6) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     tag = str(data.get("tag_name", ""))
                     if tag and _parse(tag) > cur_ver:
-                        msg = f"WallShift {tag} is available (you have v2.2.0). Open Releases?"
+                        msg = f"WallShift {tag} is available (you have v{WALLSHIFT_VERSION}). Open Releases?"
                         open_now = True
                     else:
-                        msg = "You're up to date! (v2.2.0)"
+                        msg = f"You're up to date! (v{WALLSHIFT_VERSION})"
             except Exception:
                 pass
             try:
@@ -1558,7 +1594,9 @@ class WallShiftLinux:
     def apply(self, reason: str = "Manual", force: bool = False, daemon_mode: bool = False) -> dict[str, Any]:
         t0 = time.monotonic()
         cfg = load_config(self.config_path, self.logger)
-        self.logger.max_bytes = int(cfg.get("LogMaxBytes", DEFAULT_LOG_MAX_BYTES) or DEFAULT_LOG_MAX_BYTES)
+        raw_log_max = cfg.get("LogMaxBytes", DEFAULT_LOG_MAX_BYTES)
+        self.logger.max_bytes = DEFAULT_LOG_MAX_BYTES if raw_log_max is None else max(0, int(raw_log_max))
+        self.pause_on_fullscreen = bool(cfg.get("PauseAnimatedOnFullscreen", True))
 
         if not force and bool(cfg.get("PauseAutoSwitching", False)):
             return {"applied": False, "summary": "Paused", "use_fallback": False}
@@ -1644,7 +1682,8 @@ class WallShiftLinux:
         from gi.repository import Gio, GLib
 
         cfg = load_config(self.config_path, self.logger)
-        debounce_ms = max(0, int(cfg.get("DebounceMs", 150) or 150))
+        raw_deb = cfg.get("DebounceMs", 150)
+        debounce_ms = max(0, 150 if raw_deb is None else int(raw_deb))
         loop = GLib.MainLoop()
         pending_id: list[int | None] = [None]
         pending_reason: list[str] = ["Startup"]
@@ -1754,13 +1793,10 @@ class WallShiftLinux:
         signal.signal(signal.SIGTERM, _stop)
         signal.signal(signal.SIGINT, _stop)
 
-        # Periodic lightweight fullscreen check for mpvpaper (no-op when no videos are playing)
+        # Periodic lightweight fullscreen check for mpvpaper/GTK4 video (no-op when idle)
         def _fs_tick() -> bool:
             if self.animated.procs:
-                cur_cfg = load_config(self.config_path, self.logger)
-                self.animated.update_fullscreen_pause(
-                    self.backend, bool(cur_cfg.get("PauseAnimatedOnFullscreen", True))
-                )
+                self.animated.update_fullscreen_pause(self.backend, self.pause_on_fullscreen)
             return True
 
         fs_timer_id = GLib.timeout_add(1500, _fs_tick)
@@ -1916,7 +1952,7 @@ def main() -> int:
     if args.status:
         cfg = load_config(config_path, ws.logger)
         mons = get_monitors(ws.backend)
-        net = check_network_state()
+        net = check_network_state(cfg.get("TrustedNetworks"))
         use_fb, fb_reason, assigned, _fb = resolve_assignments(cfg, base_dir, mons, net)
         print(json.dumps({
             "backend": ws.backend,
@@ -1938,21 +1974,7 @@ def main() -> int:
         return 0 if ok else 1
 
     if args.settings:
-        sys.path.insert(0, str(SCRIPT_DIR))
-        from settings_ui import open_settings_dialog
-        cfg = load_config(config_path, ws.logger)
-        detected = ws._detected_monitor_entries()
-        updated = open_settings_dialog(
-            base_dir=base_dir,
-            current_cfg=cfg,
-            detected_monitors=detected,
-            icon_path=ws.get_icon_path(),
-            on_save=None,
-            on_identify=lambda: ws.identify_monitors(use_main_loop=False),
-        )
-        if updated is not None:
-            save_config(config_path, updated)
-            ws.apply(reason="Settings UI saved", force=True, daemon_mode=False)
+        ws.open_settings(standalone=True)
         return 0
 
     if args.apply_once:

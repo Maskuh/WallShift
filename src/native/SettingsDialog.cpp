@@ -685,7 +685,7 @@ static bool IsNetworkTrusted(State* s, const std::wstring& name) {
     std::wstring low = ToLow(name);
     for (const auto& t : s->trustedList) {
         std::wstring tl = ToLow(t);
-        if (!tl.empty() && (tl == low || low.find(tl) != std::wstring::npos)) return true;
+        if (!tl.empty() && tl == low) return true;
     }
     return false;
 }
@@ -698,7 +698,7 @@ static void SetNetworkTrusted(State* s, const std::wstring& name, bool trust) {
     } else {
         for (auto it = s->trustedList.begin(); it != s->trustedList.end();) {
             std::wstring tl = ToLow(*it);
-            if (tl == low || low.find(tl) != std::wstring::npos) it = s->trustedList.erase(it);
+            if (tl == low) it = s->trustedList.erase(it);
             else ++it;
         }
     }
@@ -730,32 +730,6 @@ static std::wstring GetRuleFitText(HWND cb) {
     if (sel <= 0) return L"Default";
     static const wchar_t* opts[] = { L"Default", L"Fill", L"Fit", L"Stretch", L"Center" };
     return (sel >= 0 && sel < 5) ? opts[sel] : L"Default";
-}
-
-static std::wstring JoinComma(const std::vector<std::wstring>& items) {
-    std::wstring out;
-    for (size_t i = 0; i < items.size(); ++i) {
-        if (i) out += L", ";
-        out += items[i];
-    }
-    return out;
-}
-
-static std::vector<std::wstring> SplitComma(const std::wstring& raw) {
-    std::vector<std::wstring> out;
-    size_t start = 0;
-    while (start < raw.size()) {
-        size_t comma = raw.find(L',', start);
-        std::wstring tok = (comma == std::wstring::npos) ? raw.substr(start) : raw.substr(start, comma - start);
-        while (!tok.empty() && (tok.back() == L' ' || tok.back() == L'\t')) tok.pop_back();
-        size_t s = 0;
-        while (s < tok.size() && (tok[s] == L' ' || tok[s] == L'\t')) ++s;
-        tok = tok.substr(s);
-        if (!tok.empty()) out.push_back(tok);
-        if (comma == std::wstring::npos) break;
-        start = comma + 1;
-    }
-    return out;
 }
 
 static void UpsertRule(State* s) {
@@ -1075,6 +1049,10 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
             s->data.profiles.push_back(prof);
             SendMessageW(s->cbProfile, CB_ADDSTRING, 0, (LPARAM)pname.c_str());
         }
+        if (HWND st = GetDlgItem(s->hwnd, ID_LBL_STATUS)) {
+            std::wstring msg = (updated ? L"Updated profile '" : L"Saved profile '") + pname + L"' (click Save & Apply to persist)";
+            SetWindowTextW(st, msg.c_str());
+        }
         return 0;
     }
     if (id == ID_PROF_DEL) {
@@ -1095,6 +1073,13 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
 
     if (id == ID_BTN_SAVE) {
         UpsertRule(s);
+        {
+            std::wstring pl = GetText(s->edPreLbl), pw = GetText(s->edPreWp);
+            if (!pl.empty() && !pw.empty()) { ListViewAddRow2(s->lvPre, pl, pw); SetWindowTextW(s->edPreLbl, L""); SetWindowTextW(s->edPreWp, L""); }
+            int rw = _wtoi(GetText(s->edResW).c_str()), rh = _wtoi(GetText(s->edResH).c_str());
+            std::wstring rwp = GetText(s->edResWp);
+            if (rw > 0 && rh > 0 && !rwp.empty()) { ListViewAddRow3(s->lvRes, std::to_wstring(rw), std::to_wstring(rh), rwp); SetWindowTextW(s->edResWp, L""); }
+        }
         SettingsData out;
         out.autoFallback = (SendMessageW(s->chkAutoFb, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.forceFallback = (SendMessageW(s->chkForceFb, BM_GETCHECK, 0, 0) == BST_CHECKED);

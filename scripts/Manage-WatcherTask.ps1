@@ -101,6 +101,11 @@ try {
     Set-ItemProperty -Path $RunKeyPath -Name $RunValueName -Value "`"$NativeExe`""
 
     Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
+    Start-Sleep -Milliseconds 600
+    $chk = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($null -ne $chk -and $chk.State -ne 'Running') {
+        Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
+    }
 }
 catch {
     Add-Type -AssemblyName System.Windows.Forms

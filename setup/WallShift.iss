@@ -1,7 +1,7 @@
 #define AppIdValue "{{8F3B6E2A-4D91-4C5E-A712-90B8C3D4E5F6}"
 #define AppName "WallShift"
 #ifndef AppVersion
-  #define AppVersion "2.3.2"
+  #define AppVersion "2.4.0"
 #endif
 
 [Setup]
@@ -46,7 +46,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Filename: "{app}\WallShift.exe"; WorkingDir: "{app}"; Description: "Start WallShift now"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup\Manage-WatcherTask.ps1"" -Action Unregister"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; Tasks: watcher; RunOnceId: "WallShiftUnregisterWatcherTask"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup\Manage-WatcherTask.ps1"" -Action Unregister"; WorkingDir: "{app}"; Flags: runhidden waituntilterminated; RunOnceId: "WallShiftUnregisterWatcherTask"
 
 [Code]
 var
@@ -117,6 +117,20 @@ begin
     end;
   finally
     Form.Free;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+  PsExe, PsArgs: String;
+begin
+  if (CurStep = ssPostInstall) and WizardSilent and (not WizardIsTaskSelected('watcher')) and
+     RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'WallShift') then
+  begin
+    PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+    PsArgs := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\setup\Manage-WatcherTask.ps1') + '" -Action Register';
+    Exec(PsExe, PsArgs, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
 end;
 

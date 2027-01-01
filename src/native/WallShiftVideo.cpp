@@ -355,7 +355,7 @@ struct MonitorHost {
     }
 
     void RenderIfReady() {
-        if (!engine || !swapChain || paused || !notify || !notify->IsReady()) return;
+        if (!engine || !swapChain || paused || !notify || notify->HasError() || !notify->IsReady()) return;
 
         LONGLONG pts = 0;
         if (engine->OnVideoStreamTick(&pts) != S_OK) return;
@@ -416,7 +416,7 @@ static std::map<std::wstring, MonitorHost*> g_hosts;
 static void SyncTimers() {
     bool anyActive = false;
     for (auto& kv : g_hosts) {
-        if (!kv.second->paused) { anyActive = true; break; }
+        if (!kv.second->paused && kv.second->notify && !kv.second->notify->HasError()) { anyActive = true; break; }
     }
     if (anyActive && !g_timerRunning) {
         SetTimer(g_msgHwnd, TIMER_RENDER, 16, nullptr);
@@ -559,8 +559,20 @@ static LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_TIMER:
         if (wp == TIMER_RENDER) {
-            for (auto& kv : g_hosts) {
-                kv.second->RenderIfReady();
+            bool removedFailed = false;
+            for (auto it = g_hosts.begin(); it != g_hosts.end();) {
+                if (it->second->notify && it->second->notify->HasError()) {
+                    delete it->second;
+                    it = g_hosts.erase(it);
+                    removedFailed = true;
+                } else {
+                    it->second->RenderIfReady();
+                    ++it;
+                }
+            }
+            if (removedFailed) {
+                SyncTimers();
+                TrimWorkingSet();
             }
         } else if (wp == TIMER_FULLSCREEN) {
             if (!g_hosts.empty()) {
