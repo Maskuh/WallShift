@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 022
 
-VERSION="${1:-2.4.0}"
+VERSION="${1:-2.4.1}"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SRC_DIR}/.." && pwd)"
 DIST_DIR="${REPO_ROOT}/dist"

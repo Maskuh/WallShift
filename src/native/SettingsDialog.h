@@ -70,3 +70,6 @@ void ShowNativeSettingsDialog(
     void (*onImported)(const std::wstring& importedPath),
     std::vector<SettingsNetworkItem> (*onListNetworks)()
 );
+
+// Updates the live header status text/color while Settings is open.
+void UpdateNativeSettingsStatus(const std::wstring& statusText, bool isFallback);

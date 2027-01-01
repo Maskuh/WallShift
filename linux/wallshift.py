@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-WALLSHIFT_VERSION = "2.4.0"
+WALLSHIFT_VERSION = "2.4.1"
 ANIMATED_EXTS = {".mp4", ".mov", ".wmv", ".m4v", ".gif"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 FIT_MODES = ("Fill", "Fit", "Stretch", "Center", "Span")
@@ -1498,8 +1498,7 @@ class WallShiftLinux:
 
         def _on_save(updated: dict[str, Any]) -> None:
             save_config(self.config_path, updated)
-            self.logger.write("Settings saved from UI.")
-            self.apply(reason="Settings UI saved", force=True, daemon_mode=not standalone)
+            self.apply(reason="Settings auto-saved", force=False, daemon_mode=not standalone)
             if self.tray is not None:
                 self.tray.rebuild_menu()
 
@@ -1512,28 +1511,28 @@ class WallShiftLinux:
         mons_now = get_monitors(self.backend)
         net_now = check_network_state(cfg.get("TrustedNetworks"))
         live_fb, _rsn, _asgn, _fbs = resolve_assignments(cfg, self.base_dir, mons_now, net_now)
-        updated = open_settings_dialog(
-            base_dir=self.base_dir,
-            current_cfg=cfg,
-            detected_monitors=detected,
-            icon_path=self.get_icon_path(),
-            config_path=self.config_path,
-            status_text=(
-                f"{'Fallback (manual)' if cfg.get('ForceFallbackWallpaper') else ('Fallback (auto)' if live_fb else 'Normal')}"
-                f"  ·  {net_now.get('summary', 'unknown')}"
-                f"  ·  {len(detected)} {'monitor' if len(detected) == 1 else 'monitors'}"
-                f"{'  ·  Battery' if is_on_battery() else ''}"
-            ),
-            status_fallback=live_fb,
-            on_save=None if standalone else _on_save,
-            on_identify=lambda: self.identify_monitors(use_main_loop=False),
-            on_imported=None if standalone else _on_imported,
-            on_list_networks=list_known_networks,
-        )
-        if standalone and updated is not None:
-            save_config(self.config_path, updated)
-            self.logger.write("Settings saved from UI.")
-            self.apply(reason="Settings UI saved", force=True, daemon_mode=False)
+        open_settings_dialog._run_loop = standalone
+        try:
+            open_settings_dialog(
+                base_dir=self.base_dir,
+                current_cfg=cfg,
+                detected_monitors=detected,
+                icon_path=self.get_icon_path(),
+                config_path=self.config_path,
+                status_text=(
+                    f"{'Fallback (manual)' if cfg.get('ForceFallbackWallpaper') else ('Fallback (auto)' if live_fb else 'Normal')}"
+                    f"  ·  {net_now.get('summary', 'unknown')}"
+                    f"  ·  {len(detected)} {'monitor' if len(detected) == 1 else 'monitors'}"
+                    f"{'  ·  Battery' if is_on_battery() else ''}"
+                ),
+                status_fallback=live_fb,
+                on_save=_on_save,
+                on_identify=lambda: self.identify_monitors(use_main_loop=False),
+                on_imported=_on_imported,
+                on_list_networks=list_known_networks,
+            )
+        finally:
+            open_settings_dialog._run_loop = False
 
     def _check_updates(self) -> None:
         import threading

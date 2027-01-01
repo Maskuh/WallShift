@@ -710,11 +710,9 @@ def open_settings_dialog(
             if str(existing.get("Name", "")).lower() == name.lower():
                 profiles_list[i] = snap
                 _reload_prof_combo(name)
-                lbl_status.set_text(f"Updated profile '{name}' (click Save & Apply to persist)")
                 return
         profiles_list.append(snap)
         _reload_prof_combo(name)
-        lbl_status.set_text(f"Saved profile '{name}' (click Save & Apply to persist)")
 
     def _del_profile(*_a: Any) -> None:
         name = (cmb_prof.get_child().get_text() or "").strip().lower()
@@ -836,20 +834,22 @@ def open_settings_dialog(
     btn_log = Gtk.Button(label="Open Log")
     btn_export = Gtk.Button(label="Export...")
     btn_import = Gtk.Button(label="Import...")
-    btn_cancel = Gtk.Button(label="Cancel")
-    btn_save = Gtk.Button(label="Save & Apply")
-    btn_save.get_style_context().add_class("primary")
+    lbl_auto = make_label("Changes save automatically", "muted")
+    btn_close = Gtk.Button(label="Close")
+    btn_close.get_style_context().add_class("primary")
 
-    def _build_out_cfg() -> dict[str, Any]:
-        _upsert_rule()
-        _add_pre()
-        _add_res()
-        typed_net = ent_net_add.get_text().strip()
-        if typed_net:
-            _set_trusted(typed_net, True)
-            ent_net_add.set_text("")
+    def _build_out_cfg(flush_entries: bool = False) -> dict[str, Any]:
+        if flush_entries:
+            _upsert_rule()
+            _add_pre()
+            _add_res()
+            typed_net = ent_net_add.get_text().strip()
+            if typed_net:
+                _set_trusted(typed_net, True)
+                ent_net_add.set_text("")
         pref_txt = (cmb_pref.get_active_text() or "").strip()
         pref_out = "" if pref_txt in ("", "(Auto)") else _raw_id_from_label(pref_txt)
+        raw_log_max = current_cfg.get("LogMaxBytes", 1048576)
         return {
             "AutoFallbackOnUntrustedNetwork": chk_auto_fb.get_active(),
             "ForceFallbackWallpaper": chk_force_fb.get_active(),
@@ -875,8 +875,81 @@ def open_settings_dialog(
             "Profiles": list(profiles_list),
             "DebounceMs": int(spin_deb.get_value()),
             "ShowTrayIcon": chk_tray.get_active(),
-            "LogMaxBytes": int(current_cfg.get("LogMaxBytes", 1048576) or 1048576),
+            "LogMaxBytes": 1048576 if raw_log_max is None else max(0, int(raw_log_max)),
         }
+
+    base_status_text = status_text if status_text else "Configure per-monitor wallpapers, presets, profiles, and fallback."
+    auto_state: dict[str, Any] = {"init": True, "timer": None, "status_timer": None}
+
+    def _valid_or_empty(val: str) -> bool:
+        t = (val or "").strip()
+        if not t:
+            return True
+        return os.path.isfile(_resolve_display_path(base_dir, t))
+
+    def _reset_status() -> bool:
+        auto_state["status_timer"] = None
+        lbl_status.set_text(base_status_text)
+        return False
+
+    def _flash_status(msg: str) -> None:
+        if auto_state["status_timer"] is not None:
+            try:
+                GLib.source_remove(auto_state["status_timer"])
+            except Exception:
+                pass
+        lbl_status.set_text(msg)
+        auto_state["status_timer"] = GLib.timeout_add(1400, _reset_status)
+
+    def _auto_save_now(from_typing: bool = False) -> bool:
+        if auto_state["timer"] is not None:
+            try:
+                GLib.source_remove(auto_state["timer"])
+            except Exception:
+                pass
+            auto_state["timer"] = None
+        if auto_state["init"] or on_save is None:
+            return False
+        if from_typing:
+            for val in (ent_main.get_text(), ent_sec.get_text(), cmb_fb.get_child().get_text()):
+                if not _valid_or_empty(val):
+                    return False
+        out_cfg = _build_out_cfg(flush_entries=False)
+        result_box[0] = out_cfg
+        on_save(out_cfg)
+        _flash_status(f"Saved  ·  {status_text}" if status_text else "Saved  ·  All changes applied")
+        return False
+
+    def _schedule_auto_save(*_a: Any) -> None:
+        if auto_state["init"] or on_save is None:
+            return
+        if auto_state["timer"] is not None:
+            try:
+                GLib.source_remove(auto_state["timer"])
+            except Exception:
+                pass
+        auto_state["timer"] = GLib.timeout_add(350, lambda: _auto_save_now(True))
+
+    # Wire instant auto-save to discrete controls and debounced auto-save to text entries
+    for chk in (chk_auto_fb, chk_force_fb, chk_pause, chk_pause_fs, chk_batt, chk_tray):
+        chk.connect("toggled", lambda *_a: _auto_save_now(False))
+    for cmb in (cmb_pref, cmb_fit):
+        cmb.connect("changed", lambda *_a: _auto_save_now(False))
+    for ent in (ent_main, ent_sec, cmb_fb.get_child()):
+        ent.connect("changed", _schedule_auto_save)
+    spin_deb.connect("value-changed", _schedule_auto_save)
+    cmb_fb.connect("changed", lambda *_a: _auto_save_now(False) if cmb_fb.get_active() >= 0 else None)
+    btn_rule_add.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_rule_del.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_pre_add.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_pre_del.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_radd.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_rdel.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_prof_save.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_prof_del.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_net_trust.connect("clicked", lambda *_a: _auto_save_now(False))
+    btn_net_untrust.connect("clicked", lambda *_a: _auto_save_now(False))
+    tv_nets.connect("row-activated", lambda *_a: _auto_save_now(False))
 
     def _on_export(*_a: Any) -> None:
         dlg = Gtk.FileChooserDialog(title="Export WallShift Config Backup", parent=win, action=Gtk.FileChooserAction.SAVE)
@@ -928,31 +1001,39 @@ def open_settings_dialog(
         if target.exists():
             subprocess.Popen(["xdg-open", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+    def _on_close(*_a: Any) -> None:
+        if auto_state["timer"] is not None:
+            _auto_save_now(True)
+        win.destroy()
+
+    def _on_destroy(*_a: Any) -> None:
+        for key in ("timer", "status_timer"):
+            if auto_state[key] is not None:
+                try:
+                    GLib.source_remove(auto_state[key])
+                except Exception:
+                    pass
+                auto_state[key] = None
+        if Gtk.main_level() > 0:
+            Gtk.main_quit()
+
     btn_folder.connect("clicked", lambda *_a: _open_path(base_dir))
     btn_log.connect("clicked", lambda *_a: _open_path(base_dir / "WallShift.log"))
     btn_export.connect("clicked", _on_export)
     btn_import.connect("clicked", _on_import)
-    btn_cancel.connect("clicked", lambda *_a: win.destroy())
-
-    def _on_save(*_a: Any) -> None:
-        out_cfg = _build_out_cfg()
-        result_box[0] = out_cfg
-        if on_save is not None:
-            on_save(out_cfg)
-        win.destroy()
-
-    btn_save.connect("clicked", _on_save)
+    btn_close.connect("clicked", _on_close)
     bar.pack_start(btn_folder, False, False, 0)
     bar.pack_start(btn_log, False, False, 0)
     bar.pack_start(btn_export, False, False, 0)
     bar.pack_start(btn_import, False, False, 0)
-    bar.pack_end(btn_save, False, False, 0)
-    bar.pack_end(btn_cancel, False, False, 0)
+    bar.pack_end(btn_close, False, False, 0)
+    bar.pack_end(lbl_auto, False, False, 8)
     outer.pack_start(bar, False, False, 2)
 
-    win.connect("destroy", lambda *_a: Gtk.main_quit() if Gtk.main_level() > 0 and on_save is None else None)
+    auto_state["init"] = False
+    win.connect("destroy", _on_destroy)
     win.show_all()
 
-    if on_save is None:
+    if on_save is None or getattr(open_settings_dialog, "_run_loop", False):
         Gtk.main()
     return result_box[0]

@@ -60,7 +60,7 @@
 #pragma comment(lib, "runtimeobject.lib")
 #pragma comment(lib, "windowscodecs.lib")
 
-static const wchar_t* WALLSHIFT_VERSION = L"2.4.0";
+static const wchar_t* WALLSHIFT_VERSION = L"2.4.1";
 
 // ------------------------------------------------------------
 // COM IDesktopWallpaper (Windows 8+)
@@ -1990,10 +1990,15 @@ static void OnConfigImportedCallback(const std::wstring& importedPath) {
 }
 
 static void OnSettingsSavedCallback(const SettingsData& updated) {
+    bool netChanged = (g_cfg.autoFallback != updated.autoFallback) || (g_cfg.trustedNetworks != updated.trustedNetworks);
+    bool lockChanged = (g_cfg.syncLockScreen != updated.syncLockScreen) || (g_cfg.lockScreenWallpaper != updated.lockScreenWallpaper);
     SaveFullSettings(updated);
     SyncHotkeys();
-    WriteLog(L"Settings saved from native UI.");
-    ApplyWallpapers(L"Settings UI saved", true, true);
+    ApplyWallpapers(L"Settings auto-saved", netChanged, lockChanged);
+    int activeCnt = (int)g_menuMonitors.size();
+    std::wstring modeStr = g_cfg.forceFallback ? L"Fallback (manual)" : (g_lastUseFallback ? L"Fallback (auto)" : L"Normal");
+    std::wstring status = modeStr + L"  \u00B7  " + g_lastNetSummary + L"  \u00B7  " + std::to_wstring(activeCnt) + (activeCnt == 1 ? L" monitor" : L" monitors") + (IsOnBatteryPower() ? L"  \u00B7  Battery" : L"");
+    UpdateNativeSettingsStatus(status, g_lastUseFallback);
 }
 
 // ------------------------------------------------------------

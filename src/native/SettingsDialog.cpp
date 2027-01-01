@@ -127,7 +127,13 @@ struct State {
     bool vidMain = false, vidSec = false, vidFb = false;
     std::vector<std::wstring> rawRuleIds;
     std::unordered_map<HWND, bool> hoverMap;
+    bool initializing = true;
+    bool pendingSave = false;
+    std::wstring baseStatus;
 };
+
+static const UINT_PTR TIMER_AUTOSAVE = 7;
+static const UINT_PTR TIMER_STATUS_RESET = 8;
 
 static State* g_st = nullptr;
 
@@ -851,8 +857,20 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
     if (id == ID_TAB3) { SelectTab(s, 2); return 0; }
     if (id == ID_TAB4) { SelectTab(s, 3); return 0; }
 
-    if (id == ID_MAIN_EDIT && code == EN_CHANGE) { RefreshThumb(s, s->thumbMain, s->bmpMain, s->vidMain, GetText(s->edMain), 68, 38); return 0; }
-    if (id == ID_SEC_EDIT && code == EN_CHANGE)  { RefreshThumb(s, s->thumbSec, s->bmpSec, s->vidSec, GetText(s->edSec), 68, 38); return 0; }
+    if (id == ID_MAIN_EDIT && code == EN_CHANGE) {
+        RefreshThumb(s, s->thumbMain, s->bmpMain, s->vidMain, GetText(s->edMain), 68, 38);
+        if (!s->initializing && s->hwnd) { s->pendingSave = true; SetTimer(s->hwnd, TIMER_AUTOSAVE, 350, nullptr); }
+        return 0;
+    }
+    if (id == ID_SEC_EDIT && code == EN_CHANGE) {
+        RefreshThumb(s, s->thumbSec, s->bmpSec, s->vidSec, GetText(s->edSec), 68, 38);
+        if (!s->initializing && s->hwnd) { s->pendingSave = true; SetTimer(s->hwnd, TIMER_AUTOSAVE, 350, nullptr); }
+        return 0;
+    }
+    if ((id == ID_LOCK_EDIT || id == ID_DEBOUNCE) && code == EN_CHANGE) {
+        if (!s->initializing && s->hwnd) { s->pendingSave = true; SetTimer(s->hwnd, TIMER_AUTOSAVE, 350, nullptr); }
+        return 0;
+    }
     if (id == ID_FB_COMBO && (code == CBN_EDITCHANGE || code == CBN_SELCHANGE)) {
         std::wstring val;
         if (code == CBN_SELCHANGE) {
@@ -863,17 +881,36 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
             }
         } else val = GetText(s->cbFb);
         RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, val, 224, 126);
+        if (!s->initializing && s->hwnd) {
+            if (code == CBN_SELCHANGE) PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
+            else { s->pendingSave = true; SetTimer(s->hwnd, TIMER_AUTOSAVE, 350, nullptr); }
+        }
+        return 0;
+    }
+    if ((id == ID_PREF_COMBO || id == ID_FIT_COMBO) && code == CBN_SELCHANGE) {
+        if (!s->initializing && s->hwnd) PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
+        return 0;
+    }
+    if (id == ID_CHK_AUTOFB || id == ID_CHK_FORCEFB || id == ID_CHK_PAUSE || id == ID_CHK_PAUSEFS ||
+        id == ID_CHK_BATT || id == ID_CHK_TRAY || id == ID_CHK_LOCKSYNC || id == ID_CHK_HOTKEYS) {
+        if (!s->initializing && s->hwnd) PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
         return 0;
     }
 
     if (id == ID_MAIN_BROWSE) {
         std::wstring p = BrowseWallpaper(s->hwnd, s->rootDir, GetText(s->edMain));
-        if (!p.empty()) SetWindowTextW(s->edMain, MakeRelative(s->rootDir, p).c_str());
+        if (!p.empty()) {
+            SetWindowTextW(s->edMain, MakeRelative(s->rootDir, p).c_str());
+            PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
+        }
         return 0;
     }
     if (id == ID_SEC_BROWSE) {
         std::wstring p = BrowseWallpaper(s->hwnd, s->rootDir, GetText(s->edSec));
-        if (!p.empty()) SetWindowTextW(s->edSec, MakeRelative(s->rootDir, p).c_str());
+        if (!p.empty()) {
+            SetWindowTextW(s->edSec, MakeRelative(s->rootDir, p).c_str());
+            PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
+        }
         return 0;
     }
     if (id == ID_RULE_BR) {
@@ -906,12 +943,16 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
                 SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)p.c_str());
             SetWindowTextW(s->cbFb, p.c_str());
             RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, p, 224, 126);
+            PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
         }
         return 0;
     }
     if (id == ID_LOCK_BROWSE) {
         std::wstring p = BrowseWallpaper(s->hwnd, s->rootDir, GetText(s->edLockWp));
-        if (!p.empty()) SetWindowTextW(s->edLockWp, MakeRelative(s->rootDir, p).c_str());
+        if (!p.empty()) {
+            SetWindowTextW(s->edLockWp, MakeRelative(s->rootDir, p).c_str());
+            PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
+        }
         return 0;
     }
     if (id == ID_NET_REFRESH) {
@@ -928,6 +969,7 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
             SetNetworkTrusted(s, nm, true);
             SetWindowTextW(s->edNetName, L"");
             PopulateNetworksList(s, false);
+            PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
         }
         return 0;
     }
@@ -941,6 +983,7 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
             SetNetworkTrusted(s, nm, false);
             SetWindowTextW(s->edNetName, L"");
             PopulateNetworksList(s, false);
+            PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
         }
         return 0;
     }
@@ -967,21 +1010,30 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
         }
         return 0;
     }
-    if (id == ID_RULE_ADD) { UpsertRule(s); return 0; }
-    if (id == ID_RULE_DEL) { DeleteSelectedRows(s->lvRules); return 0; }
+    if (id == ID_RULE_ADD) { UpsertRule(s); PostMessageW(s->hwnd, WM_APP + 20, 0, 0); return 0; }
+    if (id == ID_RULE_DEL) { DeleteSelectedRows(s->lvRules); PostMessageW(s->hwnd, WM_APP + 20, 0, 0); return 0; }
     if (id == ID_PRE_ADD) {
         std::wstring lb = GetText(s->edPreLbl), wp2 = GetText(s->edPreWp);
-        if (!lb.empty() && !wp2.empty()) { ListViewAddRow2(s->lvPre, lb, wp2); SetWindowTextW(s->edPreLbl, L""); SetWindowTextW(s->edPreWp, L""); }
+        if (!lb.empty() && !wp2.empty()) {
+            ListViewAddRow2(s->lvPre, lb, wp2);
+            SetWindowTextW(s->edPreLbl, L"");
+            SetWindowTextW(s->edPreWp, L"");
+            PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
+        }
         return 0;
     }
-    if (id == ID_PRE_DEL) { DeleteSelectedRows(s->lvPre); return 0; }
+    if (id == ID_PRE_DEL) { DeleteSelectedRows(s->lvPre); PostMessageW(s->hwnd, WM_APP + 20, 0, 0); return 0; }
     if (id == ID_RES_ADD) {
         int rw = _wtoi(GetText(s->edResW).c_str()), rh = _wtoi(GetText(s->edResH).c_str());
         std::wstring wp2 = GetText(s->edResWp);
-        if (rw > 0 && rh > 0 && !wp2.empty()) { ListViewAddRow3(s->lvRes, std::to_wstring(rw), std::to_wstring(rh), wp2); SetWindowTextW(s->edResWp, L""); }
+        if (rw > 0 && rh > 0 && !wp2.empty()) {
+            ListViewAddRow3(s->lvRes, std::to_wstring(rw), std::to_wstring(rh), wp2);
+            SetWindowTextW(s->edResWp, L"");
+            PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
+        }
         return 0;
     }
-    if (id == ID_RES_DEL) { DeleteSelectedRows(s->lvRes); return 0; }
+    if (id == ID_RES_DEL) { DeleteSelectedRows(s->lvRes); PostMessageW(s->hwnd, WM_APP + 20, 0, 0); return 0; }
 
     if (id == ID_BTN_FOLDER) { ShellExecuteW(nullptr, L"open", s->rootDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
     if (id == ID_BTN_LOG) { if (IsFile(s->logPath)) ShellExecuteW(nullptr, L"open", s->logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0; }
@@ -1049,9 +1101,11 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
             s->data.profiles.push_back(prof);
             SendMessageW(s->cbProfile, CB_ADDSTRING, 0, (LPARAM)pname.c_str());
         }
+        PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
         if (HWND st = GetDlgItem(s->hwnd, ID_LBL_STATUS)) {
-            std::wstring msg = (updated ? L"Updated profile '" : L"Saved profile '") + pname + L"' (click Save & Apply to persist)";
+            std::wstring msg = (updated ? L"Updated profile '" : L"Saved profile '") + pname + L"'";
             SetWindowTextW(st, msg.c_str());
+            SetTimer(s->hwnd, TIMER_STATUS_RESET, 1600, nullptr);
         }
         return 0;
     }
@@ -1064,67 +1118,87 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
                 int idx = (int)SendMessageW(s->cbProfile, CB_FINDSTRINGEXACT, -1, (LPARAM)pname.c_str());
                 if (idx != CB_ERR) SendMessageW(s->cbProfile, CB_DELETESTRING, idx, 0);
                 SetWindowTextW(s->cbProfile, L"");
+                PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
                 break;
             }
         }
         return 0;
     }
-    if (id == ID_BTN_CANCEL) { DestroyWindow(s->hwnd); return 0; }
-
-    if (id == ID_BTN_SAVE) {
-        UpsertRule(s);
-        {
-            std::wstring pl = GetText(s->edPreLbl), pw = GetText(s->edPreWp);
-            if (!pl.empty() && !pw.empty()) { ListViewAddRow2(s->lvPre, pl, pw); SetWindowTextW(s->edPreLbl, L""); SetWindowTextW(s->edPreWp, L""); }
-            int rw = _wtoi(GetText(s->edResW).c_str()), rh = _wtoi(GetText(s->edResH).c_str());
-            std::wstring rwp = GetText(s->edResWp);
-            if (rw > 0 && rh > 0 && !rwp.empty()) { ListViewAddRow3(s->lvRes, std::to_wstring(rw), std::to_wstring(rh), rwp); SetWindowTextW(s->edResWp, L""); }
-        }
-        SettingsData out;
-        out.autoFallback = (SendMessageW(s->chkAutoFb, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        out.forceFallback = (SendMessageW(s->chkForceFb, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        out.pauseAutoSwitching = (SendMessageW(s->chkPause, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        out.pauseAnimatedOnFullscreen = (SendMessageW(s->chkPauseFs, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        out.pauseAnimatedOnBattery = (SendMessageW(s->chkBatt, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        out.enableHotkeys = (SendMessageW(s->chkHotkeys, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        out.syncLockScreen = (SendMessageW(s->chkLockSync, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        out.showTrayIcon = (SendMessageW(s->chkTray, BM_GETCHECK, 0, 0) == BST_CHECKED);
-        out.debounceMs = (std::max)(0, (std::min)(5000, _wtoi(GetText(s->edDebounce).c_str())));
-        std::wstring typedNet = GetText(s->edNetName);
-        if (!typedNet.empty()) SetNetworkTrusted(s, typedNet, true);
-        out.trustedNetworks = s->trustedList;
-        static const wchar_t* fitNames[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
-        int fsel = (int)SendMessageW(s->cbFit, CB_GETCURSEL, 0, 0);
-        out.fitMode = (fsel >= 0 && fsel < 5) ? fitNames[fsel] : L"Fill";
-        out.mainWallpaper = GetText(s->edMain);
-        out.secondaryWallpaper = GetText(s->edSec);
-        out.fallbackWallpaper = GetText(s->cbFb);
-        out.lockScreenWallpaper = GetText(s->edLockWp);
-        out.profiles = s->data.profiles;
-        int psel = (int)SendMessageW(s->cbPref, CB_GETCURSEL, 0, 0);
-        if (psel > 0) {
-            int plen = (int)SendMessageW(s->cbPref, CB_GETLBTEXTLEN, psel, 0);
-            std::wstring ptxt(plen + 1, L'\0');
-            SendMessageW(s->cbPref, CB_GETLBTEXT, psel, (LPARAM)&ptxt[0]);
-            ptxt.resize(plen);
-            out.preferredPrimaryId = StripMonitorLabel(ptxt);
-        }
-        int rc = ListView_GetItemCount(s->lvRules);
-        for (int i = 0; i < rc; ++i) {
-            std::wstring f = LvGetText(s->lvRules, i, 1);
-            if (ToLow(f) == L"default") f.clear();
-            out.tvRules.push_back({ LvGetText(s->lvRules, i, 0), LvGetText(s->lvRules, i, 2), f });
-        }
-        int pc = ListView_GetItemCount(s->lvPre);
-        for (int i = 0; i < pc; ++i) out.presets.push_back({ LvGetText(s->lvPre, i, 0), LvGetText(s->lvPre, i, 1) });
-        int rsc = ListView_GetItemCount(s->lvRes);
-        for (int i = 0; i < rsc; ++i) out.resRules.push_back({ _wtoi(LvGetText(s->lvRes, i, 0).c_str()), _wtoi(LvGetText(s->lvRes, i, 1).c_str()), LvGetText(s->lvRes, i, 2) });
-
-        if (s->onSave) s->onSave(out);
-        DestroyWindow(s->hwnd);
+    if (id == ID_BTN_CANCEL || id == ID_BTN_SAVE) {
+        SendMessageW(s->hwnd, WM_CLOSE, 0, 0);
         return 0;
     }
     return 0;
+}
+
+static bool IsValidOrEmptyMediaPath(const std::wstring& rootDir, const std::wstring& val) {
+    if (val.empty()) return true;
+    return IsFile(ResolvePath(rootDir, val));
+}
+
+static void AutoSaveNow(State* s, bool fromTyping) {
+    if (!s || s->initializing || !s->onSave) return;
+    if (s->hwnd) KillTimer(s->hwnd, TIMER_AUTOSAVE);
+    s->pendingSave = false;
+
+    std::wstring mainP = GetText(s->edMain);
+    std::wstring secP  = GetText(s->edSec);
+    std::wstring fbP   = GetText(s->cbFb);
+    std::wstring lockP = GetText(s->edLockWp);
+    if (fromTyping) {
+        // Avoid flickering desktop to fallback while the user is halfway through typing a path
+        if (!IsValidOrEmptyMediaPath(s->rootDir, mainP) ||
+            !IsValidOrEmptyMediaPath(s->rootDir, secP) ||
+            !IsValidOrEmptyMediaPath(s->rootDir, fbP) ||
+            !IsValidOrEmptyMediaPath(s->rootDir, lockP)) {
+            return;
+        }
+    }
+
+    SettingsData out;
+    out.autoFallback = (SendMessageW(s->chkAutoFb, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    out.forceFallback = (SendMessageW(s->chkForceFb, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    out.pauseAutoSwitching = (SendMessageW(s->chkPause, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    out.pauseAnimatedOnFullscreen = (SendMessageW(s->chkPauseFs, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    out.pauseAnimatedOnBattery = (SendMessageW(s->chkBatt, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    out.enableHotkeys = (SendMessageW(s->chkHotkeys, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    out.syncLockScreen = (SendMessageW(s->chkLockSync, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    out.showTrayIcon = (SendMessageW(s->chkTray, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    out.debounceMs = (std::max)(0, (std::min)(5000, _wtoi(GetText(s->edDebounce).c_str())));
+    out.trustedNetworks = s->trustedList;
+    static const wchar_t* fitNames[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
+    int fsel = (int)SendMessageW(s->cbFit, CB_GETCURSEL, 0, 0);
+    out.fitMode = (fsel >= 0 && fsel < 5) ? fitNames[fsel] : L"Fill";
+    out.mainWallpaper = mainP;
+    out.secondaryWallpaper = secP;
+    out.fallbackWallpaper = fbP;
+    out.lockScreenWallpaper = lockP;
+    out.profiles = s->data.profiles;
+    int psel = (int)SendMessageW(s->cbPref, CB_GETCURSEL, 0, 0);
+    if (psel > 0) {
+        int plen = (int)SendMessageW(s->cbPref, CB_GETLBTEXTLEN, psel, 0);
+        std::wstring ptxt(plen + 1, L'\0');
+        SendMessageW(s->cbPref, CB_GETLBTEXT, psel, (LPARAM)&ptxt[0]);
+        ptxt.resize(plen);
+        out.preferredPrimaryId = StripMonitorLabel(ptxt);
+    }
+    int rc = ListView_GetItemCount(s->lvRules);
+    for (int i = 0; i < rc; ++i) {
+        std::wstring f = LvGetText(s->lvRules, i, 1);
+        if (ToLow(f) == L"default") f.clear();
+        out.tvRules.push_back({ LvGetText(s->lvRules, i, 0), LvGetText(s->lvRules, i, 2), f });
+    }
+    int pc = ListView_GetItemCount(s->lvPre);
+    for (int i = 0; i < pc; ++i) out.presets.push_back({ LvGetText(s->lvPre, i, 0), LvGetText(s->lvPre, i, 1) });
+    int rsc = ListView_GetItemCount(s->lvRes);
+    for (int i = 0; i < rsc; ++i) out.resRules.push_back({ _wtoi(LvGetText(s->lvRes, i, 0).c_str()), _wtoi(LvGetText(s->lvRes, i, 1).c_str()), LvGetText(s->lvRes, i, 2) });
+
+    s->onSave(out);
+    if (HWND st = GetDlgItem(s->hwnd, ID_LBL_STATUS)) {
+        std::wstring msg = L"Saved \u00B7 " + (s->baseStatus.empty() ? L"All changes applied" : s->baseStatus);
+        SetWindowTextW(st, msg.c_str());
+        SetTimer(s->hwnd, TIMER_STATUS_RESET, 1400, nullptr);
+    }
 }
 
 static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -1158,6 +1232,7 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!netName.empty()) {
                     SetNetworkTrusted(s, netName, !IsNetworkTrusted(s, netName));
                     PopulateNetworksList(s, false);
+                    PostMessageW(s->hwnd, WM_APP + 20, 0, 0);
                 }
             }
             return 0;
@@ -1265,20 +1340,24 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 if (s->activeTab == 0) {
                     if (pt.y < 192) {
                         SetWindowTextW(s->edMain, MakeRelative(s->rootDir, path).c_str());
+                        AutoSaveNow(s, false);
                     } else if (pt.y < 262) {
                         SetWindowTextW(s->edSec, MakeRelative(s->rootDir, path).c_str());
+                        AutoSaveNow(s, false);
                     } else {
                         SetWindowTextW(s->edRuleWp, MakeRelative(s->rootDir, path).c_str());
                     }
                 } else if (s->activeTab == 2) {
                     if (pt.y >= 340 && pt.y <= 430) {
                         SetWindowTextW(s->edLockWp, MakeRelative(s->rootDir, path).c_str());
+                        AutoSaveNow(s, false);
                     } else {
                         std::wstring fp = path;
                         if (SendMessageW(s->cbFb, CB_FINDSTRINGEXACT, -1, (LPARAM)fp.c_str()) == CB_ERR)
                             SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)fp.c_str());
                         SetWindowTextW(s->cbFb, fp.c_str());
                         RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, fp, 224, 126);
+                        AutoSaveNow(s, false);
                     }
                 }
             }
@@ -1286,14 +1365,32 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             return 0;
         }
         break;
+    case WM_APP + 20:
+        if (s) AutoSaveNow(s, false);
+        return 0;
+    case WM_TIMER:
+        if (s) {
+            if (wp == TIMER_AUTOSAVE) {
+                AutoSaveNow(s, true);
+            } else if (wp == TIMER_STATUS_RESET) {
+                KillTimer(hwnd, TIMER_STATUS_RESET);
+                if (HWND st = GetDlgItem(hwnd, ID_LBL_STATUS)) {
+                    SetWindowTextW(st, s->baseStatus.c_str());
+                }
+            }
+        }
+        return 0;
     case WM_COMMAND:
         if (s) return HandleCommand(s, wp, lp);
         break;
     case WM_CLOSE:
+        if (s && s->pendingSave) AutoSaveNow(s, true);
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
         if (s) {
+            KillTimer(hwnd, TIMER_AUTOSAVE);
+            KillTimer(hwnd, TIMER_STATUS_RESET);
             if (s->bmpMain) DeleteObject(s->bmpMain);
             if (s->bmpSec) DeleteObject(s->bmpSec);
             if (s->bmpFb) DeleteObject(s->bmpFb);
@@ -1404,8 +1501,8 @@ void ShowNativeSettingsDialog(
 
     // Header + Live status line (#6)
     MkLabel(s->hwnd, hInst, L"WallShift Settings", 24, 14, 240, 28, s->fTitle);
-    std::wstring liveStatus = initial.statusText.empty() ? L"Configure per-monitor wallpapers, presets, profiles, and fallback." : initial.statusText;
-    MkLabel(s->hwnd, hInst, liveStatus.c_str(), 24, 44, 620, 20, s->fSub, initial.statusText.empty() ? ID_LBL_MUTED : ID_LBL_STATUS);
+    s->baseStatus = initial.statusText.empty() ? L"Configure per-monitor wallpapers, presets, profiles, and fallback." : initial.statusText;
+    MkLabel(s->hwnd, hInst, s->baseStatus.c_str(), 24, 44, 620, 20, s->fSub, ID_LBL_STATUS);
 
     // 4-Tab strip (no mnemonic underscores via DT_NOPREFIX!)
     s->tab1Btn = MkBtn(s->hwnd, hInst, ID_TAB1, L"Displays", 22, 74, 114, 36, s->fBold);
@@ -1582,8 +1679,8 @@ void ShowNativeSettingsDialog(
     MkBtn(s->hwnd, hInst, ID_BTN_LOG, L"Log", 102, 570, 58, 36, s->fMain);
     MkBtn(s->hwnd, hInst, ID_BTN_EXPORT, L"Export...", 168, 570, 84, 36, s->fMain);
     MkBtn(s->hwnd, hInst, ID_BTN_IMPORT, L"Import...", 260, 570, 84, 36, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_CANCEL, L"Cancel", 446, 570, 96, 36, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_SAVE, L"Save & Apply", 550, 570, 112, 36, s->fBold);
+    MkLabel(s->hwnd, hInst, L"Changes save automatically", 362, 580, 184, 20, s->fSub, ID_LBL_MUTED);
+    MkBtn(s->hwnd, hInst, ID_BTN_SAVE, L"Close", 554, 570, 108, 36, s->fBold);
 
     // Enable Drag-and-Drop onto Settings window
     DragAcceptFiles(s->hwnd, TRUE);
@@ -1593,7 +1690,18 @@ void ShowNativeSettingsDialog(
     RefreshThumb(s, s->thumbSec, s->bmpSec, s->vidSec, initial.secondaryWallpaper, 68, 38);
     RefreshThumb(s, s->thumbFb, s->bmpFb, s->vidFb, initial.fallbackWallpaper, 224, 126);
 
+    s->initializing = false;
     ShowWindow(s->hwnd, SW_SHOW);
     UpdateWindow(s->hwnd);
     SetForegroundWindow(s->hwnd);
+}
+
+void UpdateNativeSettingsStatus(const std::wstring& statusText, bool isFallback) {
+    if (!g_st || !g_st->hwnd || !IsWindow(g_st->hwnd)) return;
+    g_st->baseStatus = statusText;
+    g_st->data.statusFallback = isFallback;
+    if (HWND st = GetDlgItem(g_st->hwnd, ID_LBL_STATUS)) {
+        SetWindowTextW(st, statusText.c_str());
+        InvalidateRect(st, nullptr, TRUE);
+    }
 }
