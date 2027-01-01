@@ -11,9 +11,12 @@ $NativeExe = Join-Path $Root 'WallShift.exe'
 $TaskFolderPath = '\WallShift'
 $TaskPath = '\WallShift\'
 $TaskName = 'WallShift Watcher'
+$RunKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$RunValueName = 'WallShift'
 
 if ($Action -eq 'Unregister') {
     try {
+        Remove-ItemProperty -Path $RunKeyPath -Name $RunValueName -ErrorAction SilentlyContinue
         foreach ($tryPath in @($TaskPath, '\')) {
             $Task = Get-ScheduledTask -TaskPath $tryPath -TaskName $TaskName -ErrorAction SilentlyContinue
             if ($null -ne $Task) {
@@ -77,6 +80,9 @@ try {
         -RestartInterval (New-TimeSpan -Minutes 1) `
         -AllowStartIfOnBatteries `
         -DontStopIfGoingOnBatteries
+    # Default Task Scheduler priority is 7 (Below Normal), which delays logon startup behind
+    # other apps and slows disk/CPU access. Use 4 (Normal) so WallShift starts immediately.
+    $Settings.Priority = 4
 
     Register-ScheduledTask `
         -TaskName $TaskName `
@@ -87,6 +93,12 @@ try {
         -Settings $Settings `
         -Description 'Watches for monitor and network changes' `
         -Force | Out-Null
+
+    # Also register HKCU Run so Explorer launches WallShift immediately at sign-in
+    # (before Task Scheduler processes AtLogOn queues). WallShift's single-instance mutex
+    # ensures zero duplicate instances if both fire.
+    New-Item -Path $RunKeyPath -Force | Out-Null
+    Set-ItemProperty -Path $RunKeyPath -Name $RunValueName -Value "`"$NativeExe`""
 
     Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName
 }
