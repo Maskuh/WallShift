@@ -67,14 +67,16 @@ enum CtrlId {
     ID_MAIN_EDIT = 201, ID_MAIN_BROWSE = 202, ID_MAIN_THUMB = 203,
     ID_SEC_EDIT = 204, ID_SEC_BROWSE = 205, ID_SEC_THUMB = 206,
     ID_PREF_COMBO = 207, ID_IDENTIFY = 208,
-    ID_RULES_LV = 209, ID_RULE_ID = 210, ID_RULE_WP = 211, ID_RULE_BR = 212, ID_RULE_ADD = 213, ID_RULE_DEL = 214,
+    ID_RULES_LV = 209, ID_RULE_ID = 210, ID_RULE_WP = 211, ID_RULE_BR = 212, ID_RULE_ADD = 213, ID_RULE_DEL = 214, ID_RULE_FIT = 215,
     ID_PRE_LV = 301, ID_PRE_LBL = 302, ID_PRE_WP = 303, ID_PRE_BR = 304, ID_PRE_ADD = 305, ID_PRE_DEL = 306,
     ID_RES_LV = 307, ID_RES_W = 308, ID_RES_H = 309, ID_RES_WP = 310, ID_RES_BR = 311, ID_RES_ADD = 312, ID_RES_DEL = 313,
     ID_CHK_AUTOFB = 401, ID_FB_COMBO = 402, ID_FB_BROWSE = 403, ID_FB_THUMB = 404,
     ID_CHK_FORCEFB = 405, ID_CHK_PAUSE = 406, ID_CHK_PAUSEFS = 407, ID_CHK_TRAY = 408, ID_DEBOUNCE = 409,
-    ID_FIT_COMBO = 410,
+    ID_FIT_COMBO = 410, ID_CHK_BATT = 411, ID_CHK_HOTKEYS = 412,
     ID_PROF_COMBO = 413, ID_PROF_SAVE = 414, ID_PROF_DEL = 415,
+    ID_CHK_LOCKSYNC = 416, ID_TRUSTED_EDIT = 417,
     ID_BTN_FOLDER = 501, ID_BTN_LOG = 502, ID_BTN_EXPORT = 503, ID_BTN_IMPORT = 504, ID_BTN_CANCEL = 505, ID_BTN_SAVE = 506,
+    ID_LBL_STATUS = 998, ID_LBL_MUTED = 999,
 };
 
 struct FrameRect {
@@ -105,13 +107,14 @@ struct State {
     HWND edMain = nullptr, thumbMain = nullptr;
     HWND edSec = nullptr, thumbSec = nullptr;
     HWND cbPref = nullptr, cbFit = nullptr;
-    HWND lvRules = nullptr, cbRuleId = nullptr, edRuleWp = nullptr;
+    HWND lvRules = nullptr, cbRuleId = nullptr, edRuleWp = nullptr, cbRuleFit = nullptr;
 
     HWND lvPre = nullptr, edPreLbl = nullptr, edPreWp = nullptr;
     HWND lvRes = nullptr, edResW = nullptr, edResH = nullptr, edResWp = nullptr;
 
-    HWND chkAutoFb = nullptr, cbFb = nullptr, thumbFb = nullptr;
-    HWND chkForceFb = nullptr, chkPause = nullptr, chkPauseFs = nullptr, chkTray = nullptr, edDebounce = nullptr;
+    HWND chkAutoFb = nullptr, edTrusted = nullptr, cbFb = nullptr, thumbFb = nullptr;
+    HWND chkForceFb = nullptr, chkPause = nullptr, chkPauseFs = nullptr, chkBatt = nullptr, chkTray = nullptr;
+    HWND chkHotkeys = nullptr, chkLockSync = nullptr, edDebounce = nullptr;
     HWND cbProfile = nullptr;
 
     HBITMAP bmpMain = nullptr, bmpSec = nullptr, bmpFb = nullptr;
@@ -650,24 +653,61 @@ static void SelectTab(State* s, int tab) {
     InvalidateRect(s->tab3Btn, nullptr, FALSE);
 }
 
+static std::wstring GetRuleFitText(HWND cb) {
+    int sel = (int)SendMessageW(cb, CB_GETCURSEL, 0, 0);
+    if (sel <= 0) return L"Default";
+    static const wchar_t* opts[] = { L"Default", L"Fill", L"Fit", L"Stretch", L"Center" };
+    return (sel >= 0 && sel < 5) ? opts[sel] : L"Default";
+}
+
+static std::wstring JoinComma(const std::vector<std::wstring>& items) {
+    std::wstring out;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i) out += L", ";
+        out += items[i];
+    }
+    return out;
+}
+
+static std::vector<std::wstring> SplitComma(const std::wstring& raw) {
+    std::vector<std::wstring> out;
+    size_t start = 0;
+    while (start < raw.size()) {
+        size_t comma = raw.find(L',', start);
+        std::wstring tok = (comma == std::wstring::npos) ? raw.substr(start) : raw.substr(start, comma - start);
+        while (!tok.empty() && (tok.back() == L' ' || tok.back() == L'\t')) tok.pop_back();
+        size_t s = 0;
+        while (s < tok.size() && (tok[s] == L' ' || tok[s] == L'\t')) ++s;
+        tok = tok.substr(s);
+        if (!tok.empty()) out.push_back(tok);
+        if (comma == std::wstring::npos) break;
+        start = comma + 1;
+    }
+    return out;
+}
+
 static void UpsertRule(State* s) {
     std::wstring sid = StripMonitorLabel(GetText(s->cbRuleId));
     std::wstring wp = GetText(s->edRuleWp);
+    std::wstring fit = GetRuleFitText(s->cbRuleFit);
     if (sid.empty() || wp.empty()) return;
     int cnt = ListView_GetItemCount(s->lvRules);
     for (int i = 0; i < cnt; ++i) {
         if (ToLow(LvGetText(s->lvRules, i, 0)) == ToLow(sid)) {
-            ListView_SetItemText(s->lvRules, i, 1, const_cast<LPWSTR>(wp.c_str()));
+            ListView_SetItemText(s->lvRules, i, 1, const_cast<LPWSTR>(fit.c_str()));
+            ListView_SetItemText(s->lvRules, i, 2, const_cast<LPWSTR>(wp.c_str()));
             SetWindowTextW(s->cbRuleId, L""); SetWindowTextW(s->edRuleWp, L"");
+            SendMessageW(s->cbRuleFit, CB_SETCURSEL, 0, 0);
             return;
         }
     }
-    ListViewAddRow2(s->lvRules, sid, wp);
+    ListViewAddRow3(s->lvRules, sid, fit, wp);
     if (std::find(s->rawRuleIds.begin(), s->rawRuleIds.end(), sid) == s->rawRuleIds.end()) {
         s->rawRuleIds.push_back(sid);
         SendMessageW(s->cbRuleId, CB_ADDSTRING, 0, (LPARAM)sid.c_str());
     }
     SetWindowTextW(s->cbRuleId, L""); SetWindowTextW(s->edRuleWp, L"");
+    SendMessageW(s->cbRuleFit, CB_SETCURSEL, 0, 0);
 }
 
 static void DeleteSelectedRows(HWND lv) {
@@ -835,7 +875,10 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
             int cnt = ListView_GetItemCount(s->lvRules);
             for (int i = 0; i < cnt; ++i) {
                 if (ToLow(LvGetText(s->lvRules, i, 0)) == ToLow(sid)) {
-                    SetWindowTextW(s->edRuleWp, LvGetText(s->lvRules, i, 1).c_str());
+                    std::wstring ftxt = ToLow(LvGetText(s->lvRules, i, 1));
+                    int fi = (ftxt == L"fill") ? 1 : (ftxt == L"fit") ? 2 : (ftxt == L"stretch") ? 3 : (ftxt == L"center") ? 4 : 0;
+                    SendMessageW(s->cbRuleFit, CB_SETCURSEL, fi, 0);
+                    SetWindowTextW(s->edRuleWp, LvGetText(s->lvRules, i, 2).c_str());
                     break;
                 }
             }
@@ -908,7 +951,11 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
         static const wchar_t* fitNames[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
         prof.fitMode = (fs >= 0 && fs < 5) ? fitNames[fs] : L"Fill";
         int rc = ListView_GetItemCount(s->lvRules);
-        for (int i = 0; i < rc; ++i) prof.tvRules.push_back({ LvGetText(s->lvRules, i, 0), LvGetText(s->lvRules, i, 1) });
+        for (int i = 0; i < rc; ++i) {
+            std::wstring f = LvGetText(s->lvRules, i, 1);
+            if (ToLow(f) == L"default") f.clear();
+            prof.tvRules.push_back({ LvGetText(s->lvRules, i, 0), LvGetText(s->lvRules, i, 2), f });
+        }
         int rsc = ListView_GetItemCount(s->lvRes);
         for (int i = 0; i < rsc; ++i) prof.resRules.push_back({ _wtoi(LvGetText(s->lvRes, i, 0).c_str()), _wtoi(LvGetText(s->lvRes, i, 1).c_str()), LvGetText(s->lvRes, i, 2) });
 
@@ -945,8 +992,12 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
         out.forceFallback = (SendMessageW(s->chkForceFb, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.pauseAutoSwitching = (SendMessageW(s->chkPause, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.pauseAnimatedOnFullscreen = (SendMessageW(s->chkPauseFs, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        out.pauseAnimatedOnBattery = (SendMessageW(s->chkBatt, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        out.enableHotkeys = (SendMessageW(s->chkHotkeys, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        out.syncLockScreen = (SendMessageW(s->chkLockSync, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.showTrayIcon = (SendMessageW(s->chkTray, BM_GETCHECK, 0, 0) == BST_CHECKED);
         out.debounceMs = (std::max)(0, (std::min)(5000, _wtoi(GetText(s->edDebounce).c_str())));
+        out.trustedNetworks = SplitComma(GetText(s->edTrusted));
         static const wchar_t* fitNames[] = { L"Fill", L"Fit", L"Stretch", L"Center", L"Span" };
         int fsel = (int)SendMessageW(s->cbFit, CB_GETCURSEL, 0, 0);
         out.fitMode = (fsel >= 0 && fsel < 5) ? fitNames[fsel] : L"Fill";
@@ -963,7 +1014,11 @@ static LRESULT HandleCommand(State* s, WPARAM wp, LPARAM) {
             out.preferredPrimaryId = StripMonitorLabel(ptxt);
         }
         int rc = ListView_GetItemCount(s->lvRules);
-        for (int i = 0; i < rc; ++i) out.tvRules.push_back({ LvGetText(s->lvRules, i, 0), LvGetText(s->lvRules, i, 1) });
+        for (int i = 0; i < rc; ++i) {
+            std::wstring f = LvGetText(s->lvRules, i, 1);
+            if (ToLow(f) == L"default") f.clear();
+            out.tvRules.push_back({ LvGetText(s->lvRules, i, 0), LvGetText(s->lvRules, i, 2), f });
+        }
         int pc = ListView_GetItemCount(s->lvPre);
         for (int i = 0; i < pc; ++i) out.presets.push_back({ LvGetText(s->lvPre, i, 0), LvGetText(s->lvPre, i, 1) });
         int rsc = ListView_GetItemCount(s->lvRes);
@@ -1049,8 +1104,13 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (s) {
             HDC hdc = (HDC)wp;
             HWND ctrl = (HWND)lp;
+            int cid = GetDlgCtrlID(ctrl);
             SetBkColor(hdc, CLR_BG_MAIN);
-            SetTextColor(hdc, (GetDlgCtrlID(ctrl) == 999) ? CLR_MUTED : CLR_TEXT);
+            if (cid == ID_LBL_STATUS) {
+                SetTextColor(hdc, s->data.statusFallback ? RGB(251, 191, 36) : RGB(52, 211, 153));
+            } else {
+                SetTextColor(hdc, (cid == ID_LBL_MUTED) ? CLR_MUTED : CLR_TEXT);
+            }
             return (LRESULT)s->brMain;
         }
         break;
@@ -1183,7 +1243,7 @@ void ShowNativeSettingsDialog(
     s->brInput = CreateSolidBrush(CLR_BG_INPUT);
     s->brPrev  = CreateSolidBrush(CLR_PREV_BG);
 
-    const int winW = 696, winH = 594;
+    const int winW = 700, winH = 656;
     int sx = (GetSystemMetrics(SM_CXSCREEN) - winW) / 2;
     int sy = (GetSystemMetrics(SM_CYSCREEN) - winH) / 2;
 
@@ -1207,9 +1267,10 @@ void ShowNativeSettingsDialog(
         SendMessageW(s->hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIco);
     }
 
-    // Header
-    MkLabel(s->hwnd, hInst, L"WallShift Settings", 24, 14, 340, 28, s->fTitle);
-    MkLabel(s->hwnd, hInst, L"Configure per-monitor wallpapers, presets, profiles, and fallback.", 24, 44, 580, 20, s->fSub, 999);
+    // Header + Live status line (#6)
+    MkLabel(s->hwnd, hInst, L"WallShift Settings", 24, 14, 240, 28, s->fTitle);
+    std::wstring liveStatus = initial.statusText.empty() ? L"Configure per-monitor wallpapers, presets, profiles, and fallback." : initial.statusText;
+    MkLabel(s->hwnd, hInst, liveStatus.c_str(), 24, 44, 620, 20, s->fSub, initial.statusText.empty() ? ID_LBL_MUTED : ID_LBL_STATUS);
 
     // Tab strip (no mnemonic underscores via DT_NOPREFIX!)
     s->tab1Btn = MkBtn(s->hwnd, hInst, ID_TAB1, L"Displays", 22, 74, 128, 36, s->fBold);
@@ -1218,7 +1279,7 @@ void ShowNativeSettingsDialog(
 
     for (int i = 0; i < 3; ++i) {
         s->tabPanels[i] = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | (i == 0 ? WS_VISIBLE : 0),
-            22, 108, 636, 384, s->hwnd, nullptr, hInst, nullptr);
+            22, 108, 640, 446, s->hwnd, nullptr, hInst, nullptr);
     }
 
     // ---------------- TAB 1: DISPLAYS ----------------
@@ -1262,13 +1323,14 @@ void ShowNativeSettingsDialog(
     }
     SendMessageW(s->cbFit, CB_SETCURSEL, fitIdx, 0);
 
-    MkLabel(p1, hInst, L"Per-monitor rules (TV / specific ShortId)", 20, 232, 360, 18, s->fBold);
-    s->lvRules = MkListView(s, 0, p1, hInst, ID_RULES_LV, 20, 254, 596, 80, s->fMain);
-    AddLvCol(s->lvRules, 0, L"Monitor ID", 184);
-    AddLvCol(s->lvRules, 1, L"Wallpaper", 392);
-    for (const auto& r : initial.tvRules) ListViewAddRow2(s->lvRules, r.shortId, r.wallpaper);
+    MkLabel(p1, hInst, L"Per-monitor rules (TV / specific ShortId, optional per-monitor fit override)", 20, 232, 540, 18, s->fBold);
+    s->lvRules = MkListView(s, 0, p1, hInst, ID_RULES_LV, 20, 254, 600, 134, s->fMain);
+    AddLvCol(s->lvRules, 0, L"Monitor ID", 170);
+    AddLvCol(s->lvRules, 1, L"Fit", 72);
+    AddLvCol(s->lvRules, 2, L"Wallpaper", 336);
+    for (const auto& r : initial.tvRules) ListViewAddRow3(s->lvRules, r.shortId, r.fitMode.empty() ? L"Default" : r.fitMode, r.wallpaper);
 
-    s->cbRuleId = MkCombo(s, p1, hInst, ID_RULE_ID, false, 20, 342, 178, 30, 220, s->fMain);
+    s->cbRuleId = MkCombo(s, p1, hInst, ID_RULE_ID, false, 20, 398, 148, 30, 220, s->fMain);
     for (const auto& m : monitors) {
         SendMessageW(s->cbRuleId, CB_ADDSTRING, 0, (LPARAM)m.label.c_str());
         s->rawRuleIds.push_back(m.shortId);
@@ -1279,45 +1341,54 @@ void ShowNativeSettingsDialog(
             s->rawRuleIds.push_back(r.shortId);
         }
     }
-    s->edRuleWp = MkEdit(s, 0, p1, hInst, ID_RULE_WP, L"", 206, 342, 198, 30, s->fMain);
-    MkBtn(p1, hInst, ID_RULE_BR, L"...", 412, 342, 36, 30, s->fMain);
-    MkBtn(p1, hInst, ID_RULE_ADD, L"Add", 456, 342, 74, 30, s->fMain);
-    MkBtn(p1, hInst, ID_RULE_DEL, L"Remove", 538, 342, 78, 30, s->fMain);
+    s->cbRuleFit = MkCombo(s, p1, hInst, ID_RULE_FIT, true, 174, 398, 86, 30, 200, s->fMain);
+    static const wchar_t* ruleFitOpts[] = { L"Default", L"Fill", L"Fit", L"Stretch", L"Center" };
+    for (int i = 0; i < 5; ++i) SendMessageW(s->cbRuleFit, CB_ADDSTRING, 0, (LPARAM)ruleFitOpts[i]);
+    SendMessageW(s->cbRuleFit, CB_SETCURSEL, 0, 0);
+
+    s->edRuleWp = MkEdit(s, 0, p1, hInst, ID_RULE_WP, L"", 266, 398, 144, 30, s->fMain);
+    MkBtn(p1, hInst, ID_RULE_BR, L"...", 416, 398, 36, 30, s->fMain);
+    MkBtn(p1, hInst, ID_RULE_ADD, L"Add", 460, 398, 74, 30, s->fMain);
+    MkBtn(p1, hInst, ID_RULE_DEL, L"Remove", 542, 398, 78, 30, s->fMain);
 
     // ---------------- TAB 2: PRESETS & RESOLUTIONS ----------------
     HWND p2 = s->tabPanels[1];
     MkLabel(p2, hInst, L"Tray quick-switch presets (leave empty to auto-list Photos/)", 20, 14, 520, 18, s->fBold);
-    s->lvPre = MkListView(s, 1, p2, hInst, ID_PRE_LV, 20, 36, 596, 108, s->fMain);
+    s->lvPre = MkListView(s, 1, p2, hInst, ID_PRE_LV, 20, 36, 600, 134, s->fMain);
     AddLvCol(s->lvPre, 0, L"Label", 168);
-    AddLvCol(s->lvPre, 1, L"Wallpaper", 408);
+    AddLvCol(s->lvPre, 1, L"Wallpaper", 412);
     for (const auto& pr : initial.presets) ListViewAddRow2(s->lvPre, pr.label, pr.wallpaper);
-    s->edPreLbl = MkEdit(s, 1, p2, hInst, ID_PRE_LBL, L"", 20, 152, 146, 30, s->fMain);
-    s->edPreWp = MkEdit(s, 1, p2, hInst, ID_PRE_WP, L"", 174, 152, 230, 30, s->fMain);
-    MkBtn(p2, hInst, ID_PRE_BR, L"...", 412, 152, 36, 30, s->fMain);
-    MkBtn(p2, hInst, ID_PRE_ADD, L"Add", 456, 152, 74, 30, s->fMain);
-    MkBtn(p2, hInst, ID_PRE_DEL, L"Remove", 538, 152, 78, 30, s->fMain);
+    s->edPreLbl = MkEdit(s, 1, p2, hInst, ID_PRE_LBL, L"", 20, 178, 146, 30, s->fMain);
+    s->edPreWp = MkEdit(s, 1, p2, hInst, ID_PRE_WP, L"", 174, 178, 234, 30, s->fMain);
+    MkBtn(p2, hInst, ID_PRE_BR, L"...", 416, 178, 36, 30, s->fMain);
+    MkBtn(p2, hInst, ID_PRE_ADD, L"Add", 460, 178, 74, 30, s->fMain);
+    MkBtn(p2, hInst, ID_PRE_DEL, L"Remove", 542, 178, 78, 30, s->fMain);
 
-    s->panelDividers[1].push_back(196);
+    s->panelDividers[1].push_back(224);
 
-    MkLabel(p2, hInst, L"Resolution rules (e.g. portrait / landscape displays)", 20, 208, 480, 18, s->fBold);
-    s->lvRes = MkListView(s, 1, p2, hInst, ID_RES_LV, 20, 230, 596, 104, s->fMain);
+    MkLabel(p2, hInst, L"Resolution rules (e.g. portrait / landscape displays)", 20, 236, 480, 18, s->fBold);
+    s->lvRes = MkListView(s, 1, p2, hInst, ID_RES_LV, 20, 258, 600, 130, s->fMain);
     AddLvCol(s->lvRes, 0, L"Width", 74);
     AddLvCol(s->lvRes, 1, L"Height", 74);
-    AddLvCol(s->lvRes, 2, L"Wallpaper", 428);
+    AddLvCol(s->lvRes, 2, L"Wallpaper", 432);
     for (const auto& rr : initial.resRules) ListViewAddRow3(s->lvRes, std::to_wstring(rr.width), std::to_wstring(rr.height), rr.wallpaper);
-    s->edResW = MkEdit(s, 1, p2, hInst, ID_RES_W, L"1920", 20, 342, 60, 30, s->fMain, true);
-    MkLabel(p2, hInst, L"x", 84, 348, 14, 20, s->fSub);
-    s->edResH = MkEdit(s, 1, p2, hInst, ID_RES_H, L"1080", 98, 342, 60, 30, s->fMain, true);
-    s->edResWp = MkEdit(s, 1, p2, hInst, ID_RES_WP, L"", 166, 342, 238, 30, s->fMain);
-    MkBtn(p2, hInst, ID_RES_BR, L"...", 412, 342, 36, 30, s->fMain);
-    MkBtn(p2, hInst, ID_RES_ADD, L"Add", 456, 342, 74, 30, s->fMain);
-    MkBtn(p2, hInst, ID_RES_DEL, L"Remove", 538, 342, 78, 30, s->fMain);
+    s->edResW = MkEdit(s, 1, p2, hInst, ID_RES_W, L"1920", 20, 398, 60, 30, s->fMain, true);
+    MkLabel(p2, hInst, L"x", 84, 404, 14, 20, s->fSub);
+    s->edResH = MkEdit(s, 1, p2, hInst, ID_RES_H, L"1080", 98, 398, 60, 30, s->fMain, true);
+    s->edResWp = MkEdit(s, 1, p2, hInst, ID_RES_WP, L"", 166, 398, 242, 30, s->fMain);
+    MkBtn(p2, hInst, ID_RES_BR, L"...", 416, 398, 36, 30, s->fMain);
+    MkBtn(p2, hInst, ID_RES_ADD, L"Add", 460, 398, 74, 30, s->fMain);
+    MkBtn(p2, hInst, ID_RES_DEL, L"Remove", 542, 398, 78, 30, s->fMain);
 
     // ---------------- TAB 3: FALLBACK & GENERAL ----------------
     HWND p3 = s->tabPanels[2];
-    s->chkAutoFb = MkCheck(p3, hInst, ID_CHK_AUTOFB, L"Automatically switch to fallback wallpaper on Public / untrusted Wi-Fi", initial.autoFallback, 20, 16, 596, 24, s->fMain);
-    MkLabel(p3, hInst, L"Fallback wallpaper (built-in Windows or custom)", 20, 50, 460, 18, s->fBold);
-    s->cbFb = MkCombo(s, p3, hInst, ID_FB_COMBO, false, 20, 72, 496, 30, 240, s->fMain);
+    s->chkAutoFb = MkCheck(p3, hInst, ID_CHK_AUTOFB, L"Automatically switch to fallback wallpaper on Public / untrusted Wi-Fi", initial.autoFallback, 20, 14, 600, 24, s->fMain);
+
+    MkLabel(p3, hInst, L"Trusted Wi-Fi / networks (comma-separated, e.g. HomeWiFi, Hotspot)", 20, 44, 520, 18, s->fBold);
+    s->edTrusted = MkEdit(s, 2, p3, hInst, ID_TRUSTED_EDIT, JoinComma(initial.trustedNetworks), 20, 66, 600, 28, s->fMain);
+
+    MkLabel(p3, hInst, L"Fallback wallpaper (built-in Windows or custom)", 20, 104, 460, 18, s->fBold);
+    s->cbFb = MkCombo(s, p3, hInst, ID_FB_COMBO, false, 20, 126, 500, 30, 240, s->fMain);
     std::vector<std::wstring> winWps;
     CollectWindowsWallpapers(L"C:\\Windows\\Web\\Wallpaper", winWps);
     std::sort(winWps.begin(), winWps.end());
@@ -1327,37 +1398,39 @@ void ShowNativeSettingsDialog(
             SendMessageW(s->cbFb, CB_ADDSTRING, 0, (LPARAM)initial.fallbackWallpaper.c_str());
         SetWindowTextW(s->cbFb, initial.fallbackWallpaper.c_str());
     }
-    MkBtn(p3, hInst, ID_FB_BROWSE, L"Browse...", 524, 72, 92, 30, s->fMain);
+    MkBtn(p3, hInst, ID_FB_BROWSE, L"Browse...", 528, 126, 92, 30, s->fMain);
 
-    s->thumbFb = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 20, 118, 224, 126, p3, (HMENU)ID_FB_THUMB, hInst, nullptr);
-    s->chkForceFb = MkCheck(p3, hInst, ID_CHK_FORCEFB, L"Force fallback wallpaper right now", initial.forceFallback, 266, 122, 350, 26, s->fMain);
-    s->chkPause   = MkCheck(p3, hInst, ID_CHK_PAUSE,   L"Pause auto-switching", initial.pauseAutoSwitching, 266, 154, 350, 26, s->fMain);
-    s->chkPauseFs = MkCheck(p3, hInst, ID_CHK_PAUSEFS, L"Pause video wallpapers on fullscreen apps", initial.pauseAnimatedOnFullscreen, 266, 186, 350, 26, s->fMain);
-    s->chkTray    = MkCheck(p3, hInst, ID_CHK_TRAY,    L"Show system tray icon (restart to apply)", initial.showTrayIcon, 266, 218, 350, 26, s->fMain);
+    s->thumbFb = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_OWNERDRAW, 20, 170, 224, 126, p3, (HMENU)ID_FB_THUMB, hInst, nullptr);
+    s->chkForceFb = MkCheck(p3, hInst, ID_CHK_FORCEFB, L"Force fallback wallpaper right now", initial.forceFallback, 266, 166, 354, 24, s->fMain);
+    s->chkPause   = MkCheck(p3, hInst, ID_CHK_PAUSE,   L"Pause auto-switching", initial.pauseAutoSwitching, 266, 193, 354, 24, s->fMain);
+    s->chkPauseFs = MkCheck(p3, hInst, ID_CHK_PAUSEFS, L"Pause video wallpapers on fullscreen apps", initial.pauseAnimatedOnFullscreen, 266, 220, 354, 24, s->fMain);
+    s->chkBatt    = MkCheck(p3, hInst, ID_CHK_BATT,    L"Pause video wallpapers on battery power", initial.pauseAnimatedOnBattery, 266, 247, 354, 24, s->fMain);
+    s->chkTray    = MkCheck(p3, hInst, ID_CHK_TRAY,    L"Show system tray icon (restart to apply)", initial.showTrayIcon, 266, 274, 354, 24, s->fMain);
 
-    s->panelDividers[2].push_back(258);
+    s->panelDividers[2].push_back(310);
 
-    // Clean Debounce + supported formats row
-    MkLabel(p3, hInst, L"Event debounce (ms):", 20, 276, 146, 20, s->fBold);
-    s->edDebounce = MkEdit(s, 2, p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 174, 270, 66, 30, s->fMain, true);
-    MkLabel(p3, hInst, L"Supports PNG, JPG, WebP, GIF & looping MP4 / MOV / M4V", 266, 277, 350, 20, s->fSub, 999);
+    // Hotkeys, Lock Screen Sync & Debounce row
+    s->chkHotkeys  = MkCheck(p3, hInst, ID_CHK_HOTKEYS,  L"Hotkeys (Ctrl+Alt+F/H/I)", initial.enableHotkeys, 20, 326, 196, 26, s->fMain);
+    s->chkLockSync = MkCheck(p3, hInst, ID_CHK_LOCKSYNC, L"Sync fallback to lock screen", initial.syncLockScreen, 226, 326, 214, 26, s->fMain);
+    MkLabel(p3, hInst, L"Debounce (ms):", 452, 330, 96, 20, s->fMain);
+    s->edDebounce = MkEdit(s, 2, p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 554, 324, 66, 30, s->fMain, true);
 
-    s->panelDividers[2].push_back(312);
+    s->panelDividers[2].push_back(366);
 
     // Flush-right Profile row
-    MkLabel(p3, hInst, L"Save current setup as profile", 20, 320, 240, 18, s->fBold);
-    s->cbProfile = MkCombo(s, p3, hInst, ID_PROF_COMBO, false, 20, 342, 368, 30, 200, s->fMain);
+    MkLabel(p3, hInst, L"Save current setup as profile", 20, 376, 240, 18, s->fBold);
+    s->cbProfile = MkCombo(s, p3, hInst, ID_PROF_COMBO, false, 20, 398, 372, 30, 200, s->fMain);
     for (const auto& pr : initial.profiles) SendMessageW(s->cbProfile, CB_ADDSTRING, 0, (LPARAM)pr.name.c_str());
-    MkBtn(p3, hInst, ID_PROF_SAVE, L"Save Profile", 398, 342, 106, 30, s->fMain);
-    MkBtn(p3, hInst, ID_PROF_DEL, L"Delete Profile", 510, 342, 106, 30, s->fMain);
+    MkBtn(p3, hInst, ID_PROF_SAVE, L"Save Profile", 402, 398, 106, 30, s->fMain);
+    MkBtn(p3, hInst, ID_PROF_DEL, L"Delete Profile", 514, 398, 106, 30, s->fMain);
 
-    // Bottom action bar (aligned with panel edges x=22..658)
-    MkBtn(s->hwnd, hInst, ID_BTN_FOLDER, L"Folder", 22, 508, 72, 36, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_LOG, L"Log", 102, 508, 58, 36, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_EXPORT, L"Export...", 168, 508, 84, 36, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_IMPORT, L"Import...", 260, 508, 84, 36, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_CANCEL, L"Cancel", 442, 508, 96, 36, s->fMain);
-    MkBtn(s->hwnd, hInst, ID_BTN_SAVE, L"Save & Apply", 546, 508, 112, 36, s->fBold);
+    // Bottom action bar (aligned with panel edges x=22..662)
+    MkBtn(s->hwnd, hInst, ID_BTN_FOLDER, L"Folder", 22, 570, 72, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_LOG, L"Log", 102, 570, 58, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_EXPORT, L"Export...", 168, 570, 84, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_IMPORT, L"Import...", 260, 570, 84, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_CANCEL, L"Cancel", 446, 570, 96, 36, s->fMain);
+    MkBtn(s->hwnd, hInst, ID_BTN_SAVE, L"Save & Apply", 550, 570, 112, 36, s->fBold);
 
     // Enable Drag-and-Drop onto Settings window
     DragAcceptFiles(s->hwnd, TRUE);

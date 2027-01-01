@@ -45,6 +45,7 @@ class WallShiftTray:
         on_select_main: Callable[[str], None],
         on_quit: Callable[[], None],
         on_select_profile: Callable[[str], None] | None = None,
+        on_check_updates: Callable[[], None] | None = None,
     ):
         self.Gtk, self.AI = _load_indicator_modules()
         self.available = self.Gtk is not None and self.AI is not None
@@ -61,6 +62,7 @@ class WallShiftTray:
         self.on_identify = on_identify
         self.on_select_main = on_select_main
         self.on_select_profile = on_select_profile
+        self.on_check_updates = on_check_updates
         self.on_quit = on_quit
 
         icon_name = "preferences-desktop-wallpaper"
@@ -187,6 +189,9 @@ class WallShiftTray:
         menu.append(Gtk.SeparatorMenuItem())
 
         def _open_releases(*_a: Any) -> None:
+            if self.on_check_updates is not None:
+                self.on_check_updates()
+                return
             import subprocess
             subprocess.Popen(
                 ["xdg-open", "https://github.com/Maskuh/WallShift/releases"],

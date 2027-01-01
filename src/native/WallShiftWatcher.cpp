@@ -24,6 +24,11 @@
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <roapi.h>
+#include <wincodec.h>
+#include <winhttp.h>
+#include <windows.storage.h>
+#include <windows.system.userprofile.h>
 #include "SettingsDialog.h"
 
 #include <algorithm>
@@ -50,6 +55,11 @@
 #pragma comment(lib, "oleaut32.lib")
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "iphlpapi.lib")
+#pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "runtimeobject.lib")
+#pragma comment(lib, "windowscodecs.lib")
+
+static const wchar_t* WALLSHIFT_VERSION = L"2.2.0";
 
 // ------------------------------------------------------------
 // COM IDesktopWallpaper (Windows 8+)
@@ -86,6 +96,10 @@ static const UINT_PTR TIMER_SETTLE = 2;
 static const UINT_PTR TIMER_IDENTIFY = 3;
 static const UINT_PTR TIMER_TRIM = 4;
 static const UINT_PTR TIMER_NET_SETTLE = 5;
+
+static const int HOTKEY_FALLBACK = 1;
+static const int HOTKEY_ICONS = 2;
+static const int HOTKEY_IDENTIFY = 3;
 
 enum MenuCmd {
     CMD_SETTINGS = 1001,
@@ -436,7 +450,7 @@ static void JsonSerialize(const JVal& v, std::string& out, int indent = 0) {
 // ------------------------------------------------------------
 // Config structures
 // ------------------------------------------------------------
-struct TvRule { std::wstring shortId, wallpaper; };
+struct TvRule { std::wstring shortId, wallpaper, fitMode; };
 struct ResRule { int width = 0, height = 0; std::wstring wallpaper; };
 struct Preset { std::wstring label, wallpaper; };
 
@@ -445,6 +459,9 @@ struct Config {
     bool forceFallback = false;
     bool pauseAutoSwitching = false;
     bool pauseAnimatedOnFullscreen = true;
+    bool pauseAnimatedOnBattery = true;
+    bool enableHotkeys = false;
+    bool syncLockScreen = false;
     bool showTrayIcon = true;
     int debounceMs = 150;
     int logMaxBytes = 1048576;
@@ -453,6 +470,7 @@ struct Config {
     std::wstring mainWallpaper;
     std::wstring secondaryWallpaper;
     std::wstring preferredPrimaryId;
+    std::vector<std::wstring> trustedNetworks;
     std::set<std::wstring> knownSecondaryIds;
     std::vector<TvRule> tvRules;
     std::vector<ResRule> resRules;
@@ -502,6 +520,8 @@ static std::map<std::wstring, std::wstring> g_lastAssignments;
 static std::vector<std::pair<std::wstring, std::wstring>> g_menuMonitors; // (label, shortId)
 static std::vector<std::wstring> g_menuMainPaths;
 static int g_appliedFitPos = -1;
+static std::wstring g_lastLockSyncedPath;
+static bool g_hotkeysActive = false;
 
 static std::wstring g_pendingReason;
 static bool g_pendingRefreshNet = false;
@@ -602,6 +622,9 @@ static void LoadConfig() {
                 c.forceFallback = gb(L"ForceFallbackWallpaper", false);
                 c.pauseAutoSwitching = gb(L"PauseAutoSwitching", false);
                 c.pauseAnimatedOnFullscreen = gb(L"PauseAnimatedOnFullscreen", true);
+                c.pauseAnimatedOnBattery = gb(L"PauseAnimatedOnBattery", true);
+                c.enableHotkeys = gb(L"EnableHotkeys", false);
+                c.syncLockScreen = gb(L"SyncLockScreen", false);
                 c.showTrayIcon = gb(L"ShowTrayIcon", true);
                 c.debounceMs = (std::max)(0, gi(L"DebounceMs", 150));
                 c.logMaxBytes = (std::max)(65536, gi(L"LogMaxBytes", 1048576));
@@ -618,11 +641,14 @@ static void LoadConfig() {
                     if (x->type == JVal::Obj || x->type == JVal::Str) return { *x };
                     return {};
                 };
+                for (const auto& s : loadArr(L"TrustedNetworks")) if (s.type == JVal::Str && !s.s.empty()) c.trustedNetworks.push_back(s.s);
                 for (const auto& s : loadArr(L"KnownSecondaryIds")) if (s.type == JVal::Str && !s.s.empty()) c.knownSecondaryIds.insert(s.s);
                 for (const auto& r : loadArr(L"TvMonitorRules")) {
                     if (r.type != JVal::Obj) continue;
-                    auto* id = r.get(L"ShortId"); auto* w = r.get(L"Wallpaper");
-                    if (id && id->type == JVal::Str && !id->s.empty()) c.tvRules.push_back({ id->s, (w && w->type == JVal::Str) ? w->s : L"" });
+                    auto* id = r.get(L"ShortId"); auto* w = r.get(L"Wallpaper"); auto* fm = r.get(L"FitMode");
+                    if (id && id->type == JVal::Str && !id->s.empty()) {
+                        c.tvRules.push_back({ id->s, (w && w->type == JVal::Str) ? w->s : L"", (fm && fm->type == JVal::Str) ? fm->s : L"" });
+                    }
                 }
                 for (const auto& r : loadArr(L"ResolutionRules")) {
                     if (r.type != JVal::Obj) continue;
@@ -651,8 +677,10 @@ static void LoadConfig() {
                     sp.fitMode = ps(L"FitMode", L"Fill");
                     if (auto* tv = pr.get(L"TvMonitorRules"); tv && tv->type == JVal::Arr) {
                         for (const auto& tr : tv->arr) {
-                            auto* id = tr.get(L"ShortId"); auto* wp2 = tr.get(L"Wallpaper");
-                            if (id && id->type == JVal::Str) sp.tvRules.push_back({ id->s, (wp2 && wp2->type == JVal::Str) ? wp2->s : L"" });
+                            auto* id = tr.get(L"ShortId"); auto* wp2 = tr.get(L"Wallpaper"); auto* fm = tr.get(L"FitMode");
+                            if (id && id->type == JVal::Str) {
+                                sp.tvRules.push_back({ id->s, (wp2 && wp2->type == JVal::Str) ? wp2->s : L"", (fm && fm->type == JVal::Str) ? fm->s : L"" });
+                            }
                         }
                     }
                     if (auto* rr = pr.get(L"ResolutionRules"); rr && rr->type == JVal::Arr) {
@@ -969,11 +997,20 @@ static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::w
 
         NLM_NETWORK_CATEGORY cat = NLM_NETWORK_CATEGORY_PUBLIC;
         net->GetCategory(&cat);
-        const wchar_t* catStr = (cat == NLM_NETWORK_CATEGORY_PRIVATE) ? L"Private" :
+        bool allowlisted = false;
+        for (const auto& t : g_cfg.trustedNetworks) {
+            std::wstring tl = ToLower(t);
+            if (!tl.empty() && (nameLow == tl || nameLow.find(tl) != std::wstring::npos)) {
+                allowlisted = true;
+                break;
+            }
+        }
+        const wchar_t* catStr = allowlisted ? L"Trusted" :
+            (cat == NLM_NETWORK_CATEGORY_PRIVATE) ? L"Private" :
             (cat == NLM_NETWORK_CATEGORY_DOMAIN_AUTHENTICATED) ? L"Domain" : L"Public";
         if (!details.empty()) details += L", ";
         details += name + L"=" + catStr;
-        if (cat == NLM_NETWORK_CATEGORY_PUBLIC) {
+        if (cat == NLM_NETWORK_CATEGORY_PUBLIC && !allowlisted) {
             anyNonPrivate = true;
             if (!reasons.empty()) reasons += L"; ";
             reasons += L"Public network '" + name + L"'";
@@ -1069,6 +1106,270 @@ static void StopNetworkWatch() {
     }
     if (g_netSink) { g_netSink->Release(); g_netSink = nullptr; }
     if (g_nlmWatch) { g_nlmWatch->Release(); g_nlmWatch = nullptr; }
+}
+
+// ------------------------------------------------------------
+// Battery Power Check (#2) & Per-Monitor Fit Tile Renderer (#3)
+// ------------------------------------------------------------
+static bool IsOnBatteryPower() {
+    SYSTEM_POWER_STATUS sps{};
+    if (!GetSystemPowerStatus(&sps)) return false;
+    return (sps.ACLineStatus == 0) || (sps.SystemStatusFlag == 1);
+}
+
+static std::wstring RenderMonitorFitTile(const std::wstring& srcPath, const std::wstring& fitMode, const std::wstring& shortId, int tw, int th) {
+    if (tw <= 0 || th <= 0 || !FileExistsW(srcPath) || IsAnimatedExt(srcPath)) return srcPath;
+    std::wstring fm = ToLower(fitMode);
+    if (fm.empty() || fm == L"default" || fm == ToLower(g_cfg.fitMode)) return srcPath;
+
+    wchar_t la[MAX_PATH]{};
+    std::wstring cacheDir = GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH)
+        ? (std::wstring(la) + L"\\WallShift\\cache")
+        : (g_rootDir + L"\\cache");
+    CreateDirectoryW(cacheDir.c_str(), nullptr);
+    std::wstring safeId = shortId;
+    for (wchar_t& ch : safeId) {
+        if (ch == L'\\' || ch == L'/' || ch == L':' || ch == L'*' || ch == L'?' || ch == L'"' || ch == L'<' || ch == L'>' || ch == L'|') ch = L'_';
+    }
+    std::wstring outPath = cacheDir + L"\\" + safeId + L"_" + fm + L"_" + std::to_wstring(tw) + L"x" + std::to_wstring(th) + L".png";
+
+    IWICImagingFactory* factory = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) || !factory) return srcPath;
+
+    IWICBitmapDecoder* decoder = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICBitmapScaler* scaler = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapEncoder* encoder = nullptr;
+    IWICBitmapFrameEncode* encFrame = nullptr;
+    bool ok = false;
+
+    if (SUCCEEDED(factory->CreateDecoderFromFilename(srcPath.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+        SUCCEEDED(decoder->GetFrame(0, &frame))) {
+        UINT sw = 0, sh = 0;
+        if (SUCCEEDED(frame->GetSize(&sw, &sh)) && sw > 0 && sh > 0) {
+            UINT dw = (UINT)tw, dh = (UINT)th;
+            if (fm == L"fill") {
+                double sc = (std::max)((double)tw / sw, (double)th / sh);
+                dw = (std::max)(1u, (UINT)(sw * sc + 0.5));
+                dh = (std::max)(1u, (UINT)(sh * sc + 0.5));
+            } else if (fm == L"fit") {
+                double sc = (std::min)((double)tw / sw, (double)th / sh);
+                dw = (std::max)(1u, (UINT)(sw * sc + 0.5));
+                dh = (std::max)(1u, (UINT)(sh * sc + 0.5));
+            } else if (fm == L"center") {
+                dw = sw; dh = sh;
+            }
+            if (SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
+                SUCCEEDED(scaler->Initialize(frame, dw, dh, WICBitmapInterpolationModeHighQualityCubic)) &&
+                SUCCEEDED(factory->CreateFormatConverter(&conv)) &&
+                SUCCEEDED(conv->Initialize(scaler, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+                std::vector<BYTE> srcBuf((size_t)dw * dh * 4);
+                std::vector<BYTE> dstBuf((size_t)tw * th * 4);
+                // Dark background #101219 in BGRA
+                for (size_t i = 0; i < (size_t)tw * th; ++i) {
+                    dstBuf[i * 4 + 0] = 25; dstBuf[i * 4 + 1] = 18; dstBuf[i * 4 + 2] = 16; dstBuf[i * 4 + 3] = 255;
+                }
+                if (SUCCEEDED(conv->CopyPixels(nullptr, dw * 4, (UINT)srcBuf.size(), srcBuf.data()))) {
+                    int ox = (tw - (int)dw) / 2;
+                    int oy = (th - (int)dh) / 2;
+                    for (int y = 0; y < (int)dh; ++y) {
+                        int dy = y + oy;
+                        if (dy < 0 || dy >= th) continue;
+                        int sx0 = (std::max)(0, -ox);
+                        int dx0 = (std::max)(0, ox);
+                        int copyW = (std::min)((int)dw - sx0, tw - dx0);
+                        if (copyW > 0) {
+                            memcpy(&dstBuf[((size_t)dy * tw + dx0) * 4], &srcBuf[((size_t)y * dw + sx0) * 4], (size_t)copyW * 4);
+                        }
+                    }
+                    if (SUCCEEDED(factory->CreateStream(&stream)) &&
+                        SUCCEEDED(stream->InitializeFromFilename(outPath.c_str(), GENERIC_WRITE)) &&
+                        SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+                        SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache)) &&
+                        SUCCEEDED(encoder->CreateNewFrame(&encFrame, nullptr)) &&
+                        SUCCEEDED(encFrame->Initialize(nullptr)) &&
+                        SUCCEEDED(encFrame->SetSize((UINT)tw, (UINT)th))) {
+                        WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
+                        encFrame->SetPixelFormat(&fmt);
+                        if (SUCCEEDED(encFrame->WritePixels((UINT)th, (UINT)tw * 4, (UINT)dstBuf.size(), dstBuf.data())) &&
+                            SUCCEEDED(encFrame->Commit()) &&
+                            SUCCEEDED(encoder->Commit())) {
+                            ok = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (encFrame) encFrame->Release();
+    if (encoder) encoder->Release();
+    if (stream) stream->Release();
+    if (conv) conv->Release();
+    if (scaler) scaler->Release();
+    if (frame) frame->Release();
+    if (decoder) decoder->Release();
+    factory->Release();
+    return ok ? outPath : srcPath;
+}
+
+// ------------------------------------------------------------
+// Windows Lock Screen Sync (#7, pure WinRT ABI, non-blocking)
+// ------------------------------------------------------------
+static void SyncWindowsLockScreenAsync(const std::wstring& imagePath) {
+    if (imagePath.empty() || !FileExistsW(imagePath) || IsAnimatedExt(imagePath)) return;
+    std::thread([imagePath]() {
+        HRESULT hrInit = RoInitialize(RO_INIT_MULTITHREADED);
+        HSTRING hClsFile = nullptr, hClsLock = nullptr, hPath = nullptr;
+        WindowsCreateString(L"Windows.Storage.StorageFile", (UINT32)wcslen(L"Windows.Storage.StorageFile"), &hClsFile);
+        WindowsCreateString(L"Windows.System.UserProfile.LockScreen", (UINT32)wcslen(L"Windows.System.UserProfile.LockScreen"), &hClsLock);
+        WindowsCreateString(imagePath.c_str(), (UINT32)imagePath.size(), &hPath);
+
+        ABI::Windows::Storage::IStorageFileStatics* fileStatics = nullptr;
+        ABI::Windows::System::UserProfile::ILockScreenStatics* lockStatics = nullptr;
+        if (SUCCEEDED(RoGetActivationFactory(hClsFile, __uuidof(ABI::Windows::Storage::IStorageFileStatics), (void**)&fileStatics)) && fileStatics &&
+            SUCCEEDED(RoGetActivationFactory(hClsLock, __uuidof(ABI::Windows::System::UserProfile::ILockScreenStatics), (void**)&lockStatics)) && lockStatics) {
+            __FIAsyncOperation_1_Windows__CStorage__CStorageFile* opFile = nullptr;
+            if (SUCCEEDED(fileStatics->GetFileFromPathAsync(hPath, &opFile)) && opFile) {
+                IAsyncInfo* ai = nullptr;
+                opFile->QueryInterface(__uuidof(IAsyncInfo), (void**)&ai);
+                AsyncStatus st = AsyncStatus::Started;
+                for (int i = 0; i < 60 && ai; ++i) {
+                    ai->get_Status(&st);
+                    if (st != AsyncStatus::Started) break;
+                    Sleep(50);
+                }
+                if (st == AsyncStatus::Completed) {
+                    ABI::Windows::Storage::IStorageFile* sf = nullptr;
+                    if (SUCCEEDED(opFile->GetResults(&sf)) && sf) {
+                        ABI::Windows::Foundation::IAsyncAction* act = nullptr;
+                        if (SUCCEEDED(lockStatics->SetImageFileAsync(sf, &act)) && act) {
+                            IAsyncInfo* ai2 = nullptr;
+                            act->QueryInterface(__uuidof(IAsyncInfo), (void**)&ai2);
+                            AsyncStatus st2 = AsyncStatus::Started;
+                            for (int i = 0; i < 60 && ai2; ++i) {
+                                ai2->get_Status(&st2);
+                                if (st2 != AsyncStatus::Started) break;
+                                Sleep(50);
+                            }
+                            if (ai2) ai2->Release();
+                            act->Release();
+                        }
+                        sf->Release();
+                    }
+                }
+                if (ai) ai->Release();
+                opFile->Release();
+            }
+        }
+        if (lockStatics) lockStatics->Release();
+        if (fileStatics) fileStatics->Release();
+        if (hPath) WindowsDeleteString(hPath);
+        if (hClsLock) WindowsDeleteString(hClsLock);
+        if (hClsFile) WindowsDeleteString(hClsFile);
+        if (SUCCEEDED(hrInit)) RoUninitialize();
+    }).detach();
+}
+
+// ------------------------------------------------------------
+// Global Hotkeys (#4) & In-App Update Check (#8)
+// ------------------------------------------------------------
+static void SyncHotkeys() {
+    if (!g_hwnd) return;
+    if (g_hotkeysActive) {
+        UnregisterHotKey(g_hwnd, HOTKEY_FALLBACK);
+        UnregisterHotKey(g_hwnd, HOTKEY_ICONS);
+        UnregisterHotKey(g_hwnd, HOTKEY_IDENTIFY);
+        g_hotkeysActive = false;
+    }
+    if (g_cfg.enableHotkeys) {
+        RegisterHotKey(g_hwnd, HOTKEY_FALLBACK, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F');
+        RegisterHotKey(g_hwnd, HOTKEY_ICONS, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'H');
+        RegisterHotKey(g_hwnd, HOTKEY_IDENTIFY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I');
+        g_hotkeysActive = true;
+    }
+}
+
+static bool IsNewerVersion(const std::wstring& remote, const std::wstring& local) {
+    auto parse = [](std::wstring v) -> std::vector<int> {
+        if (!v.empty() && (v[0] == L'v' || v[0] == L'V')) v = v.substr(1);
+        std::vector<int> parts;
+        size_t pos = 0;
+        while (pos < v.size()) {
+            size_t dot = v.find(L'.', pos);
+            std::wstring tok = (dot == std::wstring::npos) ? v.substr(pos) : v.substr(pos, dot - pos);
+            parts.push_back(_wtoi(tok.c_str()));
+            if (dot == std::wstring::npos) break;
+            pos = dot + 1;
+        }
+        while (parts.size() < 3) parts.push_back(0);
+        return parts;
+    };
+    auto r = parse(remote), l = parse(local);
+    for (size_t i = 0; i < 3; ++i) {
+        if (r[i] != l[i]) return r[i] > l[i];
+    }
+    return false;
+}
+
+static void CheckForUpdatesAsync() {
+    std::thread([]() {
+        std::wstring latestTag;
+        DWORD status = 0;
+        HINTERNET hSess = WinHttpOpen(L"WallShift/2.2.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (hSess) {
+            HINTERNET hConn = WinHttpConnect(hSess, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
+            if (hConn) {
+                HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", L"/repos/Maskuh/WallShift/releases/latest", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+                if (hReq) {
+                    DWORD timeout = 6000;
+                    WinHttpSetTimeouts(hReq, timeout, timeout, timeout, timeout);
+                    if (WinHttpSendRequest(hReq, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                        WinHttpReceiveResponse(hReq, nullptr)) {
+                        DWORD sz = sizeof(status);
+                        WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &sz, nullptr);
+                        if (status == 200) {
+                            std::string body;
+                            DWORD avail = 0;
+                            while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+                                std::string chunk(avail, '\0');
+                                DWORD read = 0;
+                                if (WinHttpReadData(hReq, &chunk[0], avail, &read) && read > 0) {
+                                    chunk.resize(read);
+                                    body += chunk;
+                                } else break;
+                            }
+                            JVal root;
+                            JsonParser jp(body);
+                            if (jp.parse(root) && root.type == JVal::Obj) {
+                                if (auto* tn = root.get(L"tag_name"); tn && tn->type == JVal::Str) latestTag = tn->s;
+                            }
+                        }
+                    }
+                    WinHttpCloseHandle(hReq);
+                }
+                WinHttpCloseHandle(hConn);
+            }
+            WinHttpCloseHandle(hSess);
+        }
+
+        if (status == 200 && !latestTag.empty()) {
+            if (IsNewerVersion(latestTag, WALLSHIFT_VERSION)) {
+                std::wstring msg = L"WallShift " + latestTag + L" is available (you have v" + WALLSHIFT_VERSION + L").\n\nOpen the GitHub Releases page now?";
+                if (MessageBoxW(nullptr, msg.c_str(), L"WallShift Update Available", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                    ShellExecuteW(nullptr, L"open", L"https://github.com/Maskuh/WallShift/releases/latest", nullptr, nullptr, SW_SHOWNORMAL);
+                }
+            } else {
+                std::wstring msg = L"You're up to date! (v" + std::wstring(WALLSHIFT_VERSION) + L")";
+                MessageBoxW(nullptr, msg.c_str(), L"WallShift Updates", MB_OK | MB_ICONINFORMATION);
+            }
+        } else {
+            if (MessageBoxW(nullptr, L"Couldn't check automatically (private repository or offline).\n\nOpen the GitHub Releases page in your browser?", L"WallShift Updates", MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                ShellExecuteW(nullptr, L"open", L"https://github.com/Maskuh/WallShift/releases", nullptr, nullptr, SW_SHOWNORMAL);
+            }
+        }
+    }).detach();
 }
 
 // ------------------------------------------------------------
@@ -1261,6 +1562,7 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
     }
 
     std::map<std::wstring, std::wstring> assignments;
+    std::map<std::wstring, std::wstring> fitOverrides;
     std::vector<std::wstring> skipped;
     bool hadUnbounded = false;
     g_menuMonitors.clear();
@@ -1277,11 +1579,13 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
                 continue;
             }
             std::wstring target;
+            std::wstring ruleFit;
             // Specific per-monitor rules take priority over generic resolution rules.
             for (const auto& r : g_cfg.tvRules) {
                 if (m.shortId == r.shortId) {
                     std::wstring p = ResolveAssetPath(g_rootDir, r.wallpaper);
                     target = FileExistsW(p) ? p : fbPath;
+                    ruleFit = r.fitMode;
                     break;
                 }
             }
@@ -1290,6 +1594,7 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
                     if (m.baseId == r.shortId) {
                         std::wstring p = ResolveAssetPath(g_rootDir, r.wallpaper);
                         target = FileExistsW(p) ? p : fbPath;
+                        ruleFit = r.fitMode;
                         break;
                     }
                 }
@@ -1312,12 +1617,15 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
                 continue;
             }
             assignments[m.devicePath] = target;
+            if (!ruleFit.empty() && ToLower(ruleFit) != L"default") fitOverrides[m.devicePath] = ruleFit;
             std::wstring label = m.shortId;
             if (m.hasBounds) label += L" (" + std::to_wstring(m.width()) + L"x" + std::to_wstring(m.height()) + L")";
             label += L" = " + GetFileNameW(target);
             g_menuMonitors.push_back({ label, m.shortId });
         }
     }
+
+    bool pauseForBattery = g_cfg.pauseAnimatedOnBattery && IsOnBatteryPower();
 
     // Apply global desktop wallpaper fit mode (0=Center, 2=Stretch, 3=Fit, 4=Fill, 5=Span)
     std::wstring fm = ToLower(g_cfg.fitMode);
@@ -1327,13 +1635,26 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
         g_appliedFitPos = fitPos;
     }
 
-    std::wstring sig = useFb ? (L"FB|" + fbStatic + L"|" + fbReason) : (L"N|" + std::to_wstring(fitPos) + L"|");
+    std::wstring sig = useFb
+        ? (L"FB|" + fbStatic + L"|" + fbReason)
+        : (L"N|" + std::to_wstring(fitPos) + L"|" + (pauseForBattery ? L"B1|" : L"B0|"));
     if (!useFb) {
-        for (const auto& kv : assignments) sig += kv.first + L"=" + kv.second + L";";
+        for (const auto& kv : assignments) {
+            sig += kv.first + L"=" + kv.second;
+            auto fo = fitOverrides.find(kv.first);
+            if (fo != fitOverrides.end()) sig += L"[" + fo->second + L"]";
+            sig += L";";
+        }
     }
     if (!forceApply && sig == g_lastSig) {
         if (hadUnbounded && g_settleAttempts < 3) { ++g_settleAttempts; SetTimer(g_hwnd, TIMER_SETTLE, 600, nullptr); }
         return;
+    }
+
+    // Optional lock screen sync (#7)
+    if (g_cfg.syncLockScreen && !fbStatic.empty() && ToLower(fbStatic) != ToLower(g_lastLockSyncedPath)) {
+        g_lastLockSyncedPath = fbStatic;
+        SyncWindowsLockScreenAsync(fbStatic);
     }
 
     std::wstring notes;
@@ -1353,10 +1674,10 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
             auto it = assignments.find(m.devicePath);
             if (it == assignments.end()) continue;
             const std::wstring& target = it->second;
-            bool same = !forceApply && !g_lastUseFallback && g_lastAssignments.count(m.devicePath) && g_lastAssignments[m.devicePath] == target;
+            bool same = !forceApply && !g_lastUseFallback && g_lastAssignments.count(m.devicePath) && g_lastAssignments[m.devicePath] == target && !pauseForBattery;
             if (same) continue;
 
-            if (IsVideoExt(target) && m.hasBounds && EnsureVideoDaemon()) {
+            if (IsVideoExt(target) && m.hasBounds && !pauseForBattery && EnsureVideoDaemon()) {
                 if (!g_activeVideos.count(m.devicePath) && g_dw) g_dw->SetWallpaper(m.devicePath.c_str(), animBackdrop.c_str());
                 wchar_t cmd[2560];
                 swprintf_s(cmd, L"SET|%s|%d|%d|%d|%d|%s", m.devicePath.c_str(), m.bounds.left, m.bounds.top, m.width(), m.height(), target.c_str());
@@ -1375,9 +1696,13 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
                     g_activeVideos.erase(m.devicePath);
                 }
                 std::wstring applyPath = IsAnimatedExt(target) ? animBackdrop : target;
+                auto fo = fitOverrides.find(m.devicePath);
+                if (!IsAnimatedExt(target) && fo != fitOverrides.end() && m.hasBounds) {
+                    applyPath = RenderMonitorFitTile(applyPath, fo->second, m.shortId, m.width(), m.height());
+                }
                 if (g_dw) g_dw->SetWallpaper(m.devicePath.c_str(), applyPath.c_str());
                 if (!notes.empty()) notes += L" | ";
-                notes += m.shortId + L" -> " + GetFileNameW(target);
+                notes += m.shortId + L" -> " + GetFileNameW(target) + ((IsAnimatedExt(target) && pauseForBattery) ? L" (battery pause)" : L"");
             }
         }
         if (g_activeVideos.empty()) StopVideoDaemon();
@@ -1417,6 +1742,9 @@ static void SaveFullSettings(const SettingsData& d) {
     setB(L"ForceFallbackWallpaper", d.forceFallback);
     setB(L"PauseAutoSwitching", d.pauseAutoSwitching);
     setB(L"PauseAnimatedOnFullscreen", d.pauseAnimatedOnFullscreen);
+    setB(L"PauseAnimatedOnBattery", d.pauseAnimatedOnBattery);
+    setB(L"EnableHotkeys", d.enableHotkeys);
+    setB(L"SyncLockScreen", d.syncLockScreen);
     setB(L"ShowTrayIcon", d.showTrayIcon);
     setI(L"DebounceMs", d.debounceMs);
     setS(L"FitMode", d.fitMode);
@@ -1426,6 +1754,10 @@ static void SaveFullSettings(const SettingsData& d) {
     setS(L"PreferredPrimaryId", d.preferredPrimaryId);
 
     // Always serialize list keys as JSON arrays [...]
+    JVal trustArr; trustArr.type = JVal::Arr;
+    for (const auto& s : d.trustedNetworks) { JVal x; x.type = JVal::Str; x.s = s; trustArr.arr.push_back(x); }
+    wp->set(L"TrustedNetworks", trustArr);
+
     JVal secArr; secArr.type = JVal::Arr;
     for (const auto& s : g_cfg.knownSecondaryIds) { JVal x; x.type = JVal::Str; x.s = s; secArr.arr.push_back(x); }
     wp->set(L"KnownSecondaryIds", secArr);
@@ -1435,6 +1767,9 @@ static void SaveFullSettings(const SettingsData& d) {
         JVal o; o.type = JVal::Obj;
         JVal a; a.type = JVal::Str; a.s = r.shortId; o.set(L"ShortId", a);
         JVal b; b.type = JVal::Str; b.s = r.wallpaper; o.set(L"Wallpaper", b);
+        if (!r.fitMode.empty() && ToLower(r.fitMode) != L"default") {
+            JVal fm; fm.type = JVal::Str; fm.s = r.fitMode; o.set(L"FitMode", fm);
+        }
         tvArr.arr.push_back(o);
     }
     wp->set(L"TvMonitorRules", tvArr);
@@ -1472,6 +1807,9 @@ static void SaveFullSettings(const SettingsData& d) {
             JVal ro; ro.type = JVal::Obj;
             JVal id; id.type = JVal::Str; id.s = r.shortId; ro.set(L"ShortId", id);
             JVal w;  w.type = JVal::Str;  w.s = r.wallpaper; ro.set(L"Wallpaper", w);
+            if (!r.fitMode.empty() && ToLower(r.fitMode) != L"default") {
+                JVal fm; fm.type = JVal::Str; fm.s = r.fitMode; ro.set(L"FitMode", fm);
+            }
             tvA.arr.push_back(ro);
         }
         o.set(L"TvMonitorRules", tvA);
@@ -1508,6 +1846,7 @@ static void OnConfigImportedCallback(const std::wstring& importedPath) {
         if (CopyFileW(importedPath.c_str(), tmp.c_str(), FALSE)) {
             MoveFileExW(tmp.c_str(), g_configPath.c_str(), MOVEFILE_REPLACE_EXISTING);
             LoadConfig();
+            SyncHotkeys();
             WriteLog(L"Configuration imported from: " + importedPath);
             ApplyWallpapers(L"Config imported", true, true);
         }
@@ -1516,6 +1855,7 @@ static void OnConfigImportedCallback(const std::wstring& importedPath) {
 
 static void OnSettingsSavedCallback(const SettingsData& updated) {
     SaveFullSettings(updated);
+    SyncHotkeys();
     WriteLog(L"Settings saved from native UI.");
     ApplyWallpapers(L"Settings UI saved", true, true);
 }
@@ -1530,6 +1870,9 @@ static void LaunchSettingsUi() {
     init.forceFallback = g_cfg.forceFallback;
     init.pauseAutoSwitching = g_cfg.pauseAutoSwitching;
     init.pauseAnimatedOnFullscreen = g_cfg.pauseAnimatedOnFullscreen;
+    init.pauseAnimatedOnBattery = g_cfg.pauseAnimatedOnBattery;
+    init.enableHotkeys = g_cfg.enableHotkeys;
+    init.syncLockScreen = g_cfg.syncLockScreen;
     init.showTrayIcon = g_cfg.showTrayIcon;
     init.debounceMs = g_cfg.debounceMs;
     init.fitMode = g_cfg.fitMode;
@@ -1537,18 +1880,24 @@ static void LaunchSettingsUi() {
     init.mainWallpaper = g_cfg.mainWallpaper;
     init.secondaryWallpaper = g_cfg.secondaryWallpaper;
     init.preferredPrimaryId = g_cfg.preferredPrimaryId;
-    for (const auto& r : g_cfg.tvRules) init.tvRules.push_back({ r.shortId, r.wallpaper });
+    init.trustedNetworks = g_cfg.trustedNetworks;
+    for (const auto& r : g_cfg.tvRules) init.tvRules.push_back({ r.shortId, r.wallpaper, r.fitMode });
     for (const auto& r : g_cfg.resRules) init.resRules.push_back({ r.width, r.height, r.wallpaper });
     for (const auto& p : g_cfg.presets) init.presets.push_back({ p.label, p.wallpaper });
     init.profiles = g_cfg.profiles;
 
     std::vector<SettingsMonitorItem> items;
     auto mons = GetMonitors();
+    int activeCnt = 0;
     for (const auto& m : mons) {
         if (!m.hasBounds || m.shortId.empty() || m.shortId == L"Unknown") continue;
+        ++activeCnt;
         std::wstring lbl = m.shortId + L" (" + std::to_wstring(m.width()) + L"x" + std::to_wstring(m.height()) + (m.isPrimary ? L", Primary)" : L")");
         items.push_back({ m.shortId, lbl });
     }
+    std::wstring modeStr = g_cfg.forceFallback ? L"Fallback (manual)" : (g_lastUseFallback ? L"Fallback (auto)" : L"Normal");
+    init.statusFallback = g_lastUseFallback;
+    init.statusText = modeStr + L"  \u00B7  " + g_lastNetSummary + L"  \u00B7  " + std::to_wstring(activeCnt) + (activeCnt == 1 ? L" monitor" : L" monitors") + (IsOnBatteryPower() ? L"  \u00B7  Battery" : L"");
 
     ShowNativeSettingsDialog(nullptr, g_hInst, g_rootDir, g_configPath, g_logPath, g_iconPath, items, init, ShowIdentifyOverlays, OnSettingsSavedCallback, OnConfigImportedCallback);
 }
@@ -1656,7 +2005,7 @@ static void ShowTrayMenu() {
     } else if (cmd == CMD_IDENTIFY) {
         ShowIdentifyOverlays();
     } else if (cmd == CMD_UPDATES) {
-        ShellExecuteW(nullptr, L"open", L"https://github.com/Maskuh/WallShift/releases", nullptr, nullptr, SW_SHOWNORMAL);
+        CheckForUpdatesAsync();
     } else if (cmd == CMD_EXIT) {
         DestroyWindow(g_hwnd);
     } else if (cmd >= CMD_MONITOR_BASE && cmd < CMD_MONITOR_BASE + g_menuMonitors.size()) {
@@ -1688,8 +2037,12 @@ static void ShowTrayMenu() {
         sd.forceFallback = g_cfg.forceFallback;
         sd.pauseAutoSwitching = g_cfg.pauseAutoSwitching;
         sd.pauseAnimatedOnFullscreen = g_cfg.pauseAnimatedOnFullscreen;
+        sd.pauseAnimatedOnBattery = g_cfg.pauseAnimatedOnBattery;
+        sd.enableHotkeys = g_cfg.enableHotkeys;
+        sd.syncLockScreen = g_cfg.syncLockScreen;
         sd.showTrayIcon = g_cfg.showTrayIcon;
         sd.debounceMs = g_cfg.debounceMs;
+        sd.trustedNetworks = g_cfg.trustedNetworks;
         sd.fallbackWallpaper = g_cfg.fallbackWallpaper;
         sd.mainWallpaper = pr.mainWallpaper;
         sd.secondaryWallpaper = pr.secondaryWallpaper;
@@ -1813,6 +2166,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == PBT_APMRESUMEAUTOMATIC) {
             g_netSettleAttempts = 0;
             QueueUpdate(L"System resumed from sleep", true, false, false);
+        } else if (wp == PBT_APMPOWERSTATUSCHANGE) {
+            QueueUpdate(L"Power state changed", false, false, false);
+        }
+        return 0;
+    case WM_HOTKEY:
+        if (wp == HOTKEY_FALLBACK) {
+            g_cfg.forceFallback = !g_cfg.forceFallback;
+            SaveConfigBool(L"ForceFallbackWallpaper", g_cfg.forceFallback);
+            ApplyWallpapers(L"Hotkey fallback toggled", true, true);
+        } else if (wp == HOTKEY_ICONS) {
+            ToggleDesktopIcons();
+        } else if (wp == HOTKEY_IDENTIFY) {
+            ShowIdentifyOverlays();
         }
         return 0;
     case WM_TIMER:
@@ -1838,6 +2204,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DESTROY:
         g_closing = true;
+        if (g_hotkeysActive) {
+            UnregisterHotKey(hwnd, HOTKEY_FALLBACK);
+            UnregisterHotKey(hwnd, HOTKEY_ICONS);
+            UnregisterHotKey(hwnd, HOTKEY_IDENTIFY);
+            g_hotkeysActive = false;
+        }
         StopNetworkWatch();
         CloseIdentifyOverlays();
         StopVideoDaemon();
@@ -1917,6 +2289,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
 
     RegisterTrayIcon();
     StartNetworkWatch();
+    SyncHotkeys();
     g_cfgWatchStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_cfgWatchThread = std::thread(ConfigWatchThread);
 

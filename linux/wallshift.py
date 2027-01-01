@@ -130,11 +130,15 @@ def default_config() -> dict[str, Any]:
         "ForceFallbackWallpaper": False,
         "PauseAutoSwitching": False,
         "PauseAnimatedOnFullscreen": True,
+        "PauseAnimatedOnBattery": True,
+        "EnableHotkeys": False,
+        "SyncLockScreen": False,
         "FitMode": "Fill",
         "FallbackWallpaper": find_default_linux_fallback(),
         "MainWallpaper": "",
         "SecondaryWallpaper": "",
         "PreferredPrimaryId": "",
+        "TrustedNetworks": [],
         "KnownSecondaryIds": [],
         "TvMonitorRules": [],
         "ResolutionRules": [],
@@ -168,10 +172,12 @@ def load_config(config_path: Path, logger: Logger) -> dict[str, Any]:
                 if v is not None:
                     cfg[k] = v
         # Normalize single-object rules exported by PowerShell 5.1 ConvertTo-Json
-        for list_key in ("TvMonitorRules", "ResolutionRules", "MainWallpaperPresets", "Profiles", "KnownSecondaryIds"):
+        for list_key in ("TvMonitorRules", "ResolutionRules", "MainWallpaperPresets", "Profiles", "TrustedNetworks", "KnownSecondaryIds"):
             val = cfg.get(list_key)
             if isinstance(val, dict):
                 cfg[list_key] = [val]
+            elif list_key == "TrustedNetworks" and isinstance(val, str):
+                cfg[list_key] = [t.strip() for t in val.split(",") if t.strip()]
             elif not isinstance(val, list):
                 cfg[list_key] = []
         cfg["FitMode"] = normalize_fit_mode(cfg.get("FitMode", "Fill"))
@@ -436,9 +442,28 @@ def get_monitors(backend: str) -> list[Monitor]:
 # Network Trust Check (NetworkManager via nmcli)
 # ------------------------------------------------------------
 
-def check_network_state() -> dict[str, Any]:
+def is_on_battery() -> bool:
+    ps = Path("/sys/class/power_supply")
+    if not ps.is_dir():
+        return False
+    saw_mains = False
+    for entry in ps.iterdir():
+        tfile = entry / "type"
+        ofile = entry / "online"
+        try:
+            if tfile.is_file() and tfile.read_text(encoding="utf-8").strip().lower() == "mains" and ofile.is_file():
+                saw_mains = True
+                if ofile.read_text(encoding="utf-8").strip() == "1":
+                    return False
+        except Exception:
+            continue
+    return saw_mains
+
+
+def check_network_state(trusted_networks: list[str] | None = None) -> dict[str, Any]:
     if not shutil.which("nmcli"):
         return {"use_fallback": False, "reason": "nmcli not available", "summary": "unknown"}
+    trusted_low = [str(t).strip().lower() for t in (trusted_networks or []) if str(t).strip()]
     try:
         res = subprocess.run(
             ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE,STATE", "connection", "show", "--active"],
@@ -464,6 +489,11 @@ def check_network_state() -> dict[str, Any]:
         details: list[str] = []
 
         for name, ctype, dev in active:
+            nlow = name.lower()
+            allowlisted = any((t == nlow or t in nlow) for t in trusted_low)
+            if allowlisted:
+                details.append(f"{dev}:{name}=Trusted")
+                continue
             if ctype == "802-3-ethernet":
                 details.append(f"{dev}:{name}=Private(eth)")
                 continue
@@ -832,10 +862,12 @@ def _apply_gnome(
     static_fallback: str,
     base_dir: Path,
     fit_mode: str = "Fill",
+    fit_overrides: dict[str, str] | None = None,
 ) -> None:
     if not monitors:
         return
     mode = normalize_fit_mode(fit_mode)
+    overrides = fit_overrides or {}
     gnome_opt_map = {
         "Fill": "zoom",
         "Fit": "scaled",
@@ -845,9 +877,10 @@ def _apply_gnome(
     }
     if len(monitors) == 1:
         wp = assignments.get(monitors[0].connector, static_fallback)
+        eff_mode = normalize_fit_mode(overrides.get(monitors[0].connector) or mode)
         if wp and os.path.isfile(wp):
             uri = Path(wp).resolve().as_uri()
-            _set_gnome_uri(uri, gnome_opt_map.get(mode, "zoom"))
+            _set_gnome_uri(uri, gnome_opt_map.get(eff_mode, "zoom"))
         return
 
     # Multi-monitor GNOME requires one composite spanned image
@@ -874,15 +907,16 @@ def _apply_gnome(
             wp = assignments.get(m.connector, static_fallback)
             if not wp or not os.path.isfile(wp):
                 continue
+            eff_mode = normalize_fit_mode(overrides.get(m.connector) or mode)
             try:
                 with Image.open(wp) as src:
                     img = src.convert("RGB")
                     tw, th = m.phys_width, m.phys_height
-                    if mode == "Fit":
+                    if eff_mode == "Fit":
                         tile = ImageOps.pad(img, (tw, th), method=Image.Resampling.LANCZOS, color=(16, 18, 25))
-                    elif mode == "Stretch":
+                    elif eff_mode == "Stretch":
                         tile = img.resize((tw, th), resample=Image.Resampling.LANCZOS)
-                    elif mode == "Center":
+                    elif eff_mode == "Center":
                         tile = Image.new("RGB", (tw, th), (16, 18, 25))
                         tile.paste(img, ((tw - img.width) // 2, (th - img.height) // 2))
                     else:
@@ -910,18 +944,24 @@ def _kill_swaybg_for_output(connector: str) -> None:
     )
 
 
-def _apply_sway(monitors: list[Monitor], assignments: dict[str, str], fit_mode: str = "Fill") -> None:
+def _apply_sway(
+    monitors: list[Monitor],
+    assignments: dict[str, str],
+    fit_mode: str = "Fill",
+    fit_overrides: dict[str, str] | None = None,
+) -> None:
     mode_map = {"Fill": "fill", "Fit": "fit", "Stretch": "stretch", "Center": "center", "Span": "fill"}
-    sway_mode = mode_map.get(normalize_fit_mode(fit_mode), "fill")
+    overrides = fit_overrides or {}
     if shutil.which("swaybg"):
         for m in monitors:
             wp = assignments.get(m.connector)
             if wp and os.path.isfile(wp):
+                eff = mode_map.get(normalize_fit_mode(overrides.get(m.connector) or fit_mode), "fill")
                 _kill_swaybg_for_output(m.connector)
                 # Direct exec with argv bypasses Sway's command parser completely,
                 # so '&', spaces, quotes, and any valid filename work reliably.
                 subprocess.Popen(
-                    ["swaybg", "-o", m.connector, "-i", wp, "-m", sway_mode],
+                    ["swaybg", "-o", m.connector, "-i", wp, "-m", eff],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
@@ -932,8 +972,9 @@ def _apply_sway(monitors: list[Monitor], assignments: dict[str, str], fit_mode: 
     for m in monitors:
         wp = assignments.get(m.connector)
         if wp and os.path.isfile(wp):
+            eff = mode_map.get(normalize_fit_mode(overrides.get(m.connector) or fit_mode), "fill")
             safe_wp = wp.replace("\\", "\\\\").replace("'", "'\\''")
-            subprocess.run(["swaymsg", "--", "output", m.connector, "bg", f"'{safe_wp}'", sway_mode], check=False)
+            subprocess.run(["swaymsg", "--", "output", m.connector, "bg", f"'{safe_wp}'", eff], check=False)
 
 
 def _apply_hyprland(monitors: list[Monitor], assignments: dict[str, str]) -> None:
@@ -1387,10 +1428,73 @@ class WallShiftLinux:
             detected_monitors=detected,
             icon_path=self.get_icon_path(),
             config_path=self.config_path,
+            status_text=(
+                f"{'Fallback (manual)' if cfg.get('ForceFallbackWallpaper') else ('Fallback (auto)' if self.last_use_fallback else 'Normal')}"
+                f"  ·  {check_network_state(cfg.get('TrustedNetworks')).get('summary', 'unknown')}"
+                f"  ·  {len(detected)} {'monitor' if len(detected) == 1 else 'monitors'}"
+                f"{'  ·  Battery' if is_on_battery() else ''}"
+            ),
+            status_fallback=self.last_use_fallback,
             on_save=None if standalone else _on_save,
             on_identify=lambda: self.identify_monitors(use_main_loop=False),
             on_imported=None if standalone else _on_imported,
         )
+
+    def _check_updates(self) -> None:
+        import threading
+        import urllib.request
+
+        cur_ver = (2, 2, 0)
+
+        def _parse(tag: str) -> tuple[int, ...]:
+            parts = [int(p) for p in tag.lstrip("vV").split(".") if p.isdigit()]
+            while len(parts) < 3:
+                parts.append(0)
+            return tuple(parts[:3])
+
+        def _worker() -> None:
+            url = "https://github.com/Maskuh/WallShift/releases"
+            msg = "Couldn't check automatically (private repo or offline).\nOpen GitHub Releases in your browser?"
+            open_now = False
+            try:
+                req = urllib.request.Request(
+                    "https://api.github.com/repos/Maskuh/WallShift/releases/latest",
+                    headers={"User-Agent": "WallShift/2.2.0"},
+                )
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    tag = str(data.get("tag_name", ""))
+                    if tag and _parse(tag) > cur_ver:
+                        msg = f"WallShift {tag} is available (you have v2.2.0). Open Releases?"
+                        open_now = True
+                    else:
+                        msg = "You're up to date! (v2.2.0)"
+            except Exception:
+                pass
+            try:
+                from gi.repository import GLib, Gtk
+
+                def _show() -> bool:
+                    dlg = Gtk.MessageDialog(
+                        transient_for=None,
+                        flags=0,
+                        message_type=Gtk.MessageType.INFO,
+                        buttons=Gtk.ButtonsType.YES_NO if ("Open" in msg or open_now) else Gtk.ButtonsType.OK,
+                        text="WallShift Updates",
+                    )
+                    dlg.format_secondary_text(msg)
+                    resp = dlg.run()
+                    dlg.destroy()
+                    if resp == Gtk.ResponseType.YES:
+                        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return False
+
+                GLib.idle_add(_show)
+            except Exception:
+                if open_now:
+                    subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def apply(self, reason: str = "Manual", force: bool = False, daemon_mode: bool = False) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -1401,22 +1505,33 @@ class WallShiftLinux:
             return {"applied": False, "summary": "Paused", "use_fallback": False}
 
         monitors = get_monitors(self.backend)
-        network = check_network_state()
+        network = check_network_state(cfg.get("TrustedNetworks"))
         use_fb, fb_reason, raw_assignments, fb_static = resolve_assignments(cfg, self.base_dir, monitors, network)
         anim_backdrop = find_animated_backdrop(self.base_dir, fb_static)
+        pause_for_battery = bool(cfg.get("PauseAnimatedOnBattery", True)) and is_on_battery()
+
+        # Per-monitor fit overrides from TvMonitorRules
+        fit_overrides: dict[str, str] = {}
+        for m in monitors:
+            for r in cfg.get("TvMonitorRules", []):
+                if isinstance(r, dict) and r.get("ShortId") in (m.short_id, m.connector):
+                    rf = str(r.get("FitMode", "") or "").strip()
+                    if rf and rf.lower() != "default":
+                        fit_overrides[m.connector] = normalize_fit_mode(rf)
+                    break
 
         # Split static vs animated targets
         static_assignments: dict[str, str] = {}
         active_animated: dict[str, str] = {}
         for m in monitors:
             target = raw_assignments.get(m.connector, fb_static)
-            if not use_fb and is_animated(target):
+            if not use_fb and is_animated(target) and not pause_for_battery:
                 if daemon_mode and self.animated.set_video(m.connector, target, monitor=m, backend=self.backend):
                     active_animated[m.connector] = target
                 static_assignments[m.connector] = anim_backdrop
             else:
                 self.animated.stop(m.connector)
-                static_assignments[m.connector] = target
+                static_assignments[m.connector] = anim_backdrop if (not use_fb and is_animated(target)) else target
 
         for conn in list(self.animated.procs.keys()):
             if conn not in active_animated:
@@ -1426,7 +1541,10 @@ class WallShiftLinux:
         sig = (
             f"FB|{fit_mode}|{fb_static}|{fb_reason}"
             if use_fb
-            else f"N|{fit_mode}|" + ";".join(f"{m.connector}={raw_assignments.get(m.connector, '')}" for m in sorted(monitors, key=lambda x: x.connector))
+            else f"N|{fit_mode}|{'B1' if pause_for_battery else 'B0'}|" + ";".join(
+                f"{m.connector}={raw_assignments.get(m.connector, '')}[{fit_overrides.get(m.connector, '')}]"
+                for m in sorted(monitors, key=lambda x: x.connector)
+            )
         )
         summary = (
             f"ALL={Path(fb_static).name}"
@@ -1438,9 +1556,9 @@ class WallShiftLinux:
             return {"applied": False, "summary": summary, "use_fallback": use_fb}
 
         if self.backend == "gnome":
-            _apply_gnome(monitors, static_assignments, fb_static, self.base_dir, fit_mode=fit_mode)
+            _apply_gnome(monitors, static_assignments, fb_static, self.base_dir, fit_mode=fit_mode, fit_overrides=fit_overrides)
         elif self.backend == "sway":
-            _apply_sway(monitors, static_assignments, fit_mode=fit_mode)
+            _apply_sway(monitors, static_assignments, fit_mode=fit_mode, fit_overrides=fit_overrides)
         elif self.backend == "hyprland":
             _apply_hyprland(monitors, static_assignments)
         elif self.backend == "kde":
@@ -1643,6 +1761,7 @@ class WallShiftLinux:
                     on_identify=lambda: self.identify_monitors(use_main_loop=False),
                     on_select_main=_set_main,
                     on_select_profile=lambda name: self._apply_profile(name, daemon_mode=True),
+                    on_check_updates=self._check_updates,
                     on_quit=_stop,
                 )
                 if self.tray.available:

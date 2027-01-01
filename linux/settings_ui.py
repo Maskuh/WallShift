@@ -15,13 +15,13 @@ from urllib.parse import unquote, urlparse
 
 DARK_CSS = b"""
 window, dialog {
-    background-color: #12141a;
+    background-color: #111319;
     color: #f1f5f9;
     font-family: "Segoe UI", "Ubuntu", "Sans";
     font-size: 13px;
 }
 .header-title {
-    font-size: 19px;
+    font-size: 20px;
     font-weight: 700;
     color: #f8fafc;
 }
@@ -29,53 +29,70 @@ window, dialog {
     color: #94a3b8;
     font-size: 12px;
 }
+.status-ok {
+    color: #34d399;
+    font-size: 12px;
+    font-weight: 600;
+}
+.status-fb {
+    color: #fbbf24;
+    font-size: 12px;
+    font-weight: 600;
+}
 notebook > header {
-    background-color: #12141a;
+    background-color: #111319;
     border: none;
 }
 notebook > header > tabs > tab {
-    background-color: #12141a;
+    background-color: #111319;
     color: #94a3b8;
-    padding: 8px 16px;
-    border: none;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
+    padding: 9px 18px;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
 }
 notebook > header > tabs > tab:checked {
-    background-color: #1a1d26;
-    color: #f1f5f9;
+    background-color: #191c25;
+    color: #f8fafc;
     font-weight: 600;
+    border-color: #363d4e;
+    box-shadow: inset 0 2px 0 #6366f1;
 }
 notebook > stack {
-    background-color: #1a1d26;
-    border: 1px solid #383f4f;
-    border-radius: 6px;
+    background-color: #191c25;
+    border: 1px solid #363d4e;
+    border-radius: 8px;
 }
 entry, combobox button, spinbutton, treeview.view {
-    background-color: #252934;
+    background-color: #232733;
     color: #f1f5f9;
-    border: 1px solid #383f4f;
-    border-radius: 4px;
+    border: 1px solid #363d4e;
+    border-radius: 6px;
+}
+entry:focus, combobox button:focus, spinbutton:focus {
+    border-color: #6366f1;
 }
 treeview.view:selected {
     background-color: #4338ca;
     color: #f8fafc;
 }
 treeview.view header button {
-    background-color: #1f232d;
+    background-color: #1e222d;
     color: #94a3b8;
     font-weight: 600;
-    border-color: #383f4f;
+    border-color: #363d4e;
 }
 button {
-    background-color: #252934;
+    background-color: #232733;
     color: #f1f5f9;
-    border: 1px solid #383f4f;
-    border-radius: 5px;
-    padding: 5px 12px;
+    border: 1px solid #363d4e;
+    border-radius: 6px;
+    padding: 6px 13px;
 }
 button:hover {
-    background-color: #343a4a;
+    background-color: #2f3544;
+    border-color: #4e5870;
 }
 button.primary {
     background-color: #6366f1;
@@ -84,15 +101,18 @@ button.primary {
     font-weight: 600;
 }
 button.primary:hover {
-    background-color: #7376f5;
+    background-color: #787bf8;
 }
 checkbutton label {
     color: #f1f5f9;
 }
 .preview-box {
-    background-color: #0e1016;
-    border: 1px solid #383f4f;
-    border-radius: 4px;
+    background-color: #0d0f15;
+    border: 1px solid #363d4e;
+    border-radius: 7px;
+}
+separator {
+    background-color: #2a2f3d;
 }
 """
 
@@ -133,6 +153,8 @@ def open_settings_dialog(
     detected_monitors: list[Any],
     icon_path: str = "",
     config_path: Path | None = None,
+    status_text: str = "",
+    status_fallback: bool = False,
     on_save: Callable[[dict[str, Any]], None] | None = None,
     on_identify: Callable[[], None] | None = None,
     on_imported: Callable[[str], None] | None = None,
@@ -156,7 +178,7 @@ def open_settings_dialog(
     )
 
     win = Gtk.Window(title="WallShift Settings")
-    win.set_default_size(680, 560)
+    win.set_default_size(700, 620)
     win.set_position(Gtk.WindowPosition.CENTER)
     if icon_path and os.path.isfile(icon_path):
         try:
@@ -317,10 +339,13 @@ def open_settings_dialog(
     win.add(outer)
 
     outer.pack_start(make_label("WallShift Settings", "header-title"), False, False, 0)
-    outer.pack_start(
-        make_label("Configure per-monitor wallpapers, quick presets, and optional fallback.", "header-sub"),
-        False, False, 0,
-    )
+    if status_text:
+        outer.pack_start(make_label(status_text, "status-fb" if status_fallback else "status-ok"), False, False, 0)
+    else:
+        outer.pack_start(
+            make_label("Configure per-monitor wallpapers, presets, profiles, and fallback.", "header-sub"),
+            False, False, 0,
+        )
 
     notebook = Gtk.Notebook()
     outer.pack_start(notebook, True, True, 0)
@@ -374,15 +399,17 @@ def open_settings_dialog(
         pref_row.pack_start(btn_identify, False, False, 0)
     tab_displays.pack_start(pref_row, False, False, 0)
 
-    tab_displays.pack_start(make_label("Per-monitor rules (TV / specific ShortId):", bold=True), False, False, 2)
-    store_rules = Gtk.ListStore(str, str)
+    tab_displays.pack_start(make_label("Per-monitor rules (TV / specific ShortId, optional fit override):", bold=True), False, False, 2)
+    store_rules = Gtk.ListStore(str, str, str)
     for r in current_cfg.get("TvMonitorRules", []):
         if isinstance(r, dict) and r.get("ShortId"):
-            store_rules.append([str(r["ShortId"]), str(r.get("Wallpaper", ""))])
+            rf = str(r.get("FitMode", "") or "").strip() or "Default"
+            store_rules.append([str(r["ShortId"]), rf, str(r.get("Wallpaper", ""))])
 
     tv_rules = Gtk.TreeView(model=store_rules)
     tv_rules.append_column(Gtk.TreeViewColumn("Monitor ID", Gtk.CellRendererText(), text=0))
-    tv_rules.append_column(Gtk.TreeViewColumn("Wallpaper", Gtk.CellRendererText(), text=1))
+    tv_rules.append_column(Gtk.TreeViewColumn("Fit", Gtk.CellRendererText(), text=1))
+    tv_rules.append_column(Gtk.TreeViewColumn("Wallpaper", Gtk.CellRendererText(), text=2))
     sw_rules = Gtk.ScrolledWindow()
     sw_rules.set_min_content_height(105)
     sw_rules.add(tv_rules)
@@ -400,6 +427,11 @@ def open_settings_dialog(
         if row[0] not in rule_ids_seen:
             cmb_rule_id.append_text(row[0])
             rule_ids_seen.add(row[0])
+    cmb_rule_fit = Gtk.ComboBoxText()
+    rule_fit_opts = ["Default", "Fill", "Fit", "Stretch", "Center"]
+    for rf in rule_fit_opts:
+        cmb_rule_fit.append_text(rf)
+    cmb_rule_fit.set_active(0)
     ent_rule_wp = Gtk.Entry()
     ent_rule_wp.set_placeholder_text("Wallpaper path (or drop file)...")
     attach_file_drop(ent_rule_wp, lambda p: ent_rule_wp.set_text(_to_relative(base_dir, p)))
@@ -411,25 +443,31 @@ def open_settings_dialog(
         sid = _raw_id_from_label(cmb_rule_id.get_active_text() or "")
         for row in store_rules:
             if row[0].lower() == sid.lower():
-                ent_rule_wp.set_text(row[1])
+                fi = next((i for i, x in enumerate(rule_fit_opts) if x.lower() == row[1].lower()), 0)
+                cmb_rule_fit.set_active(fi)
+                ent_rule_wp.set_text(row[2])
                 return
 
     def _upsert_rule() -> None:
         sid = _raw_id_from_label(cmb_rule_id.get_active_text() or "")
         wp = ent_rule_wp.get_text().strip()
+        rf = cmb_rule_fit.get_active_text() or "Default"
         if not sid or not wp:
             return
         for row in store_rules:
             if row[0].lower() == sid.lower():
-                row[1] = wp
+                row[1] = rf
+                row[2] = wp
                 cmb_rule_id.get_child().set_text("")
+                cmb_rule_fit.set_active(0)
                 ent_rule_wp.set_text("")
                 return
-        store_rules.append([sid, wp])
+        store_rules.append([sid, rf, wp])
         if sid not in rule_ids_seen:
             cmb_rule_id.append_text(sid)
             rule_ids_seen.add(sid)
         cmb_rule_id.get_child().set_text("")
+        cmb_rule_fit.set_active(0)
         ent_rule_wp.set_text("")
 
     cmb_rule_id.connect("changed", _on_rule_id_changed)
@@ -437,6 +475,7 @@ def open_settings_dialog(
     btn_rule_add.connect("clicked", lambda *_a: _upsert_rule())
     btn_rule_del.connect("clicked", lambda *_a: (sel := tv_rules.get_selection().get_selected())[1] and store_rules.remove(sel[1]))
     rule_edit.pack_start(cmb_rule_id, False, False, 0)
+    rule_edit.pack_start(cmb_rule_fit, False, False, 0)
     rule_edit.pack_start(ent_rule_wp, True, True, 0)
     rule_edit.pack_start(btn_rule_br, False, False, 0)
     rule_edit.pack_start(btn_rule_add, False, False, 0)
@@ -554,6 +593,11 @@ def open_settings_dialog(
     chk_auto_fb.set_active(bool(current_cfg.get("AutoFallbackOnUntrustedNetwork", True)))
     tab_fb.pack_start(chk_auto_fb, False, False, 0)
 
+    tab_fb.pack_start(make_label("Trusted Wi-Fi / networks (comma-separated, e.g. HomeWiFi, Hotspot):", bold=True), False, False, 0)
+    ent_trusted = Gtk.Entry()
+    ent_trusted.set_text(", ".join(str(x) for x in current_cfg.get("TrustedNetworks", []) if str(x).strip()))
+    tab_fb.pack_start(ent_trusted, False, False, 0)
+
     tab_fb.pack_start(make_label("Fallback wallpaper (system backgrounds or custom):", bold=True), False, False, 0)
     fb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
     cmb_fb = Gtk.ComboBoxText.new_with_entry()
@@ -604,19 +648,26 @@ def open_settings_dialog(
     chk_force_fb.set_active(bool(current_cfg.get("ForceFallbackWallpaper", False)))
     chk_pause = Gtk.CheckButton(label="Pause auto-switching")
     chk_pause.set_active(bool(current_cfg.get("PauseAutoSwitching", False)))
-    chk_pause_fs = Gtk.CheckButton(label="Pause video wallpapers on fullscreen apps/games")
+    chk_pause_fs = Gtk.CheckButton(label="Pause video wallpapers on fullscreen apps")
     chk_pause_fs.set_active(bool(current_cfg.get("PauseAnimatedOnFullscreen", True)))
+    chk_batt = Gtk.CheckButton(label="Pause video wallpapers on battery power")
+    chk_batt.set_active(bool(current_cfg.get("PauseAnimatedOnBattery", True)))
     chk_tray = Gtk.CheckButton(label="Show top-bar tray icon (restart service to apply)")
     chk_tray.set_active(bool(current_cfg.get("ShowTrayIcon", True)))
-    deb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-    deb_row.pack_start(make_label("Event debounce (ms):"), False, False, 0)
-    spin_deb = Gtk.SpinButton.new_with_range(0, 5000, 50)
-    spin_deb.set_value(max(0, min(5000, int(current_cfg.get("DebounceMs", 150) or 150))))
-    deb_row.pack_start(spin_deb, False, False, 0)
-    for w in (chk_force_fb, chk_pause, chk_pause_fs, chk_tray, deb_row):
+    for w in (chk_force_fb, chk_pause, chk_pause_fs, chk_batt, chk_tray):
         toggles.pack_start(w, False, False, 0)
     mid_row.pack_start(toggles, True, True, 0)
     tab_fb.pack_start(mid_row, False, False, 4)
+
+    tab_fb.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
+    deb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+    deb_row.pack_start(make_label("Event debounce (ms):", bold=True), False, False, 0)
+    spin_deb = Gtk.SpinButton.new_with_range(0, 5000, 50)
+    spin_deb.set_value(max(0, min(5000, int(current_cfg.get("DebounceMs", 150) or 150))))
+    deb_row.pack_start(spin_deb, False, False, 0)
+    deb_row.pack_start(make_label("Supports PNG, JPG, WebP, GIF & looping MP4 / MOV / M4V", "muted"), True, True, 4)
+    tab_fb.pack_start(deb_row, False, False, 2)
+    tab_fb.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
 
     profiles_list: list[dict[str, Any]] = [
         dict(p) for p in current_cfg.get("Profiles", []) if isinstance(p, dict) and p.get("Name")
@@ -656,7 +707,10 @@ def open_settings_dialog(
             "SecondaryWallpaper": ent_sec.get_text().strip(),
             "PreferredPrimaryId": "" if pref_txt in ("", "(Auto)") else _raw_id_from_label(pref_txt),
             "FitMode": cmb_fit.get_active_text() or "Fill",
-            "TvMonitorRules": [{"ShortId": r[0], "Wallpaper": r[1]} for r in store_rules],
+            "TvMonitorRules": [
+                {"ShortId": r[0], "Wallpaper": r[2], **({"FitMode": r[1]} if r[1].lower() != "default" else {})}
+                for r in store_rules
+            ],
             "ResolutionRules": [{"Width": int(r[0]), "Height": int(r[1]), "Wallpaper": r[2], "Label": f"{r[0]}x{r[1]}"} for r in store_res],
         }
         for i, existing in enumerate(profiles_list):
@@ -683,7 +737,7 @@ def open_settings_dialog(
     tab_fb.pack_start(prof_row, False, False, 2)
 
     tab_fb.pack_start(
-        make_label("Drag & drop images/videos directly onto any wallpaper box. Supports .png/.jpg/.webp/.gif/.mp4/.mov/.m4v.", "muted"),
+        make_label("Drag & drop images or videos directly onto any wallpaper box.", "muted"),
         False, False, 2,
     )
 
@@ -708,13 +762,20 @@ def open_settings_dialog(
             "ForceFallbackWallpaper": chk_force_fb.get_active(),
             "PauseAutoSwitching": chk_pause.get_active(),
             "PauseAnimatedOnFullscreen": chk_pause_fs.get_active(),
+            "PauseAnimatedOnBattery": chk_batt.get_active(),
+            "EnableHotkeys": bool(current_cfg.get("EnableHotkeys", False)),
+            "SyncLockScreen": bool(current_cfg.get("SyncLockScreen", False)),
             "FitMode": cmb_fit.get_active_text() or "Fill",
             "FallbackWallpaper": cmb_fb.get_child().get_text().strip(),
             "MainWallpaper": ent_main.get_text().strip(),
             "SecondaryWallpaper": ent_sec.get_text().strip(),
             "PreferredPrimaryId": pref_out,
+            "TrustedNetworks": [t.strip() for t in ent_trusted.get_text().split(",") if t.strip()],
             "KnownSecondaryIds": list(current_cfg.get("KnownSecondaryIds", [])),
-            "TvMonitorRules": [{"ShortId": r[0], "Wallpaper": r[1]} for r in store_rules],
+            "TvMonitorRules": [
+                {"ShortId": r[0], "Wallpaper": r[2], **({"FitMode": r[1]} if r[1].lower() != "default" else {})}
+                for r in store_rules
+            ],
             "ResolutionRules": [{"Width": int(r[0]), "Height": int(r[1]), "Wallpaper": r[2], "Label": f"{r[0]}x{r[1]}"} for r in store_res],
             "MainWallpaperPresets": [{"Label": r[0], "Wallpaper": r[1]} for r in store_pre],
             "Profiles": list(profiles_list),

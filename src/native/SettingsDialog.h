@@ -8,7 +8,7 @@ struct SettingsMonitorItem {
     std::wstring label;
 };
 
-struct SettingsTvRule { std::wstring shortId, wallpaper; };
+struct SettingsTvRule { std::wstring shortId, wallpaper, fitMode; };
 struct SettingsResRule { int width = 0, height = 0; std::wstring wallpaper; };
 struct SettingsPreset { std::wstring label, wallpaper; };
 
@@ -27,6 +27,9 @@ struct SettingsData {
     bool forceFallback = false;
     bool pauseAutoSwitching = false;
     bool pauseAnimatedOnFullscreen = true;
+    bool pauseAnimatedOnBattery = true;
+    bool enableHotkeys = false;
+    bool syncLockScreen = false;
     bool showTrayIcon = true;
     int debounceMs = 150;
     std::wstring fitMode = L"Fill";          // Fill, Fit, Stretch, Center, Span
@@ -34,10 +37,14 @@ struct SettingsData {
     std::wstring mainWallpaper;
     std::wstring secondaryWallpaper;
     std::wstring preferredPrimaryId;
+    std::vector<std::wstring> trustedNetworks;
     std::vector<SettingsTvRule> tvRules;
     std::vector<SettingsResRule> resRules;
     std::vector<SettingsPreset> presets;
     std::vector<SettingsProfile> profiles;
+    // Read-only live status displayed in the Settings header
+    std::wstring statusText;
+    bool statusFallback = false;
 };
 
 // Opens (or focuses if already open) the native dark 3-tab Settings window.
