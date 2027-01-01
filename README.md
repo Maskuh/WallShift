@@ -8,7 +8,7 @@
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=flat-square&logo=windows)
 ![Linux](https://img.shields.io/badge/Linux-Ubuntu%20%7C%20GNOME%20%7C%20KDE%20%7C%20Sway%20%7C%20Hyprland-FCC624?style=flat-square&logo=linux&logoColor=black)
-![Version](https://img.shields.io/badge/version-2.1.2-6366F1?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.1.3-6366F1?style=flat-square)
 ![License](https://img.shields.io/badge/license-All%20Rights%20Reserved-F97316?style=flat-square)
 
 </div>
@@ -32,11 +32,11 @@
 Grab the latest installers from [Releases](https://github.com/Maskuh/WallShift/releases) *(optional checksums in `SHA256SUMS.txt`)*:
 
 **Windows 10 & 11**
-- Run **`WallShift-Setup-2.1.2.exe`**, then double-click the tray icon (or right-click → **Settings...**).
+- Run **`WallShift-Setup-2.1.3.exe`**, then double-click the tray icon (or right-click → **Settings...**).
 
 **Ubuntu / Debian**
 ```bash
-sudo apt install ./wallshift_2.1.2_all.deb
+sudo apt install ./wallshift_2.1.3_all.deb
 systemctl --user enable --now wallshift.service
 # Optional (video wallpapers on GNOME Shell 46-50 Wayland):
 gnome-extensions enable wallshift-video@wallshift
@@ -57,12 +57,12 @@ See [linux/README.md](linux/README.md) for source install and CLI flags.
 
 ```powershell
 # Windows (MSVC 2022 + Inno Setup 6)
-.\build.ps1 -Version 2.1.2
+.\build.ps1 -Version 2.1.3
 ```
 
 ```bash
 # Linux (Debian / Ubuntu)
-./linux/build_deb.sh 2.1.2
+./linux/build_deb.sh 2.1.3
 ```
 
 ---

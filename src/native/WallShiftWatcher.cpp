@@ -18,6 +18,7 @@
 #include <iphlpapi.h>
 #include <dbt.h>
 #include <netlistmgr.h>
+#include <ocidl.h>
 #include <objbase.h>
 #include <oleauto.h>
 #include <shellapi.h>
@@ -79,10 +80,12 @@ static const wchar_t* WND_CLASS = L"WallShiftNativeWatcherWnd";
 static const wchar_t* IDENTIFY_CLASS = L"WallShiftIdentifyOverlayWnd";
 static const UINT WM_TRAY = WM_APP + 1;
 static const UINT WM_CONFIG_CHANGED = WM_APP + 2;
+static const UINT WM_NETWORK_CHANGED = WM_APP + 4;
 static const UINT_PTR TIMER_DEBOUNCE = 1;
 static const UINT_PTR TIMER_SETTLE = 2;
 static const UINT_PTR TIMER_IDENTIFY = 3;
 static const UINT_PTR TIMER_TRIM = 4;
+static const UINT_PTR TIMER_NET_SETTLE = 5;
 
 enum MenuCmd {
     CMD_SETTINGS = 1001,
@@ -505,7 +508,13 @@ static bool g_pendingRefreshNet = false;
 static bool g_pendingForce = false;
 static bool g_pendingReload = false;
 static int g_settleAttempts = 0;
+static int g_netSettleAttempts = 0;
 static bool g_closing = false;
+
+static INetworkListManager* g_nlmWatch = nullptr;
+static IConnectionPoint* g_netCp = nullptr;
+static DWORD g_netCookie = 0;
+static IUnknown* g_netSink = nullptr;
 
 static HANDLE g_videoProc = nullptr;
 static HANDLE g_videoStdin = nullptr;
@@ -900,10 +909,11 @@ static std::set<std::wstring> GetPhysicalAdapterGuids() {
     return out;
 }
 
-static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::wstring& outSummary) {
+static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::wstring& outSummary, bool* outTransient = nullptr) {
     outFallback = true;
     outReason = L"Offline";
     outSummary = L"Offline";
+    if (outTransient) *outTransient = false;
 
     INetworkListManager* nlm = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL, __uuidof(INetworkListManager), (void**)&nlm);
@@ -921,6 +931,7 @@ static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::w
 
     int count = 0;
     bool anyNonPrivate = false;
+    bool anyIdentifying = false;
     std::wstring reasons, details;
     INetwork* net = nullptr;
     ULONG fetched = 0;
@@ -951,6 +962,10 @@ static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::w
         net->GetName(&bName);
         std::wstring name = bName ? bName : L"Network";
         if (bName) SysFreeString(bName);
+        std::wstring nameLow = ToLower(name);
+        if (nameLow.empty() || nameLow.find(L"identifying") != std::wstring::npos || nameLow.find(L"unidentified") != std::wstring::npos) {
+            anyIdentifying = true;
+        }
 
         NLM_NETWORK_CATEGORY cat = NLM_NETWORK_CATEGORY_PUBLIC;
         net->GetCategory(&cat);
@@ -972,11 +987,88 @@ static void CheckNetworkTrust(bool& outFallback, std::wstring& outReason, std::w
         outFallback = true;
         outReason = L"No connected physical networks";
         outSummary = L"Offline";
+        if (outTransient) *outTransient = true;
     } else {
         outFallback = anyNonPrivate;
         outReason = anyNonPrivate ? reasons : L"All physical networks trusted";
         outSummary = details;
+        if (outTransient) *outTransient = anyIdentifying;
     }
+}
+
+class NetworkEventsSink final : public INetworkEvents {
+    LONG m_refs = 1;
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(INetworkEvents)) {
+            *ppv = static_cast<INetworkEvents*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&m_refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG r = InterlockedDecrement(&m_refs);
+        if (r == 0) delete this;
+        return (ULONG)r;
+    }
+    HRESULT STDMETHODCALLTYPE NetworkAdded(GUID) override {
+        if (g_hwnd && !g_closing) PostMessageW(g_hwnd, WM_NETWORK_CHANGED, 0, 0);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE NetworkDeleted(GUID) override {
+        if (g_hwnd && !g_closing) PostMessageW(g_hwnd, WM_NETWORK_CHANGED, 0, 0);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE NetworkConnectivityChanged(GUID, NLM_CONNECTIVITY) override {
+        if (g_hwnd && !g_closing) PostMessageW(g_hwnd, WM_NETWORK_CHANGED, 0, 0);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE NetworkPropertyChanged(GUID, NLM_NETWORK_PROPERTY_CHANGE flags) override {
+        if (g_hwnd && !g_closing && (flags & (NLM_NETWORK_PROPERTY_CHANGE_CATEGORY_VALUE | NLM_NETWORK_PROPERTY_CHANGE_NAME | NLM_NETWORK_PROPERTY_CHANGE_CONNECTION))) {
+            PostMessageW(g_hwnd, WM_NETWORK_CHANGED, 0, 0);
+        }
+        return S_OK;
+    }
+};
+
+static void StartNetworkWatch() {
+    if (g_netCp) return;
+    if (FAILED(CoCreateInstance(CLSID_NetworkListManager, nullptr, CLSCTX_ALL, __uuidof(INetworkListManager), (void**)&g_nlmWatch)) || !g_nlmWatch) {
+        g_nlmWatch = nullptr;
+        return;
+    }
+    IConnectionPointContainer* cpc = nullptr;
+    if (SUCCEEDED(g_nlmWatch->QueryInterface(__uuidof(IConnectionPointContainer), (void**)&cpc)) && cpc) {
+        if (SUCCEEDED(cpc->FindConnectionPoint(__uuidof(INetworkEvents), &g_netCp)) && g_netCp) {
+            NetworkEventsSink* sink = new NetworkEventsSink();
+            if (SUCCEEDED(g_netCp->Advise(sink, &g_netCookie))) {
+                g_netSink = sink;
+            } else {
+                sink->Release();
+                g_netCp->Release();
+                g_netCp = nullptr;
+            }
+        }
+        cpc->Release();
+    }
+    if (!g_netCp && g_nlmWatch) {
+        g_nlmWatch->Release();
+        g_nlmWatch = nullptr;
+    }
+}
+
+static void StopNetworkWatch() {
+    if (g_netCp) {
+        if (g_netCookie) { g_netCp->Unadvise(g_netCookie); g_netCookie = 0; }
+        g_netCp->Release();
+        g_netCp = nullptr;
+    }
+    if (g_netSink) { g_netSink->Release(); g_netSink = nullptr; }
+    if (g_nlmWatch) { g_nlmWatch->Release(); g_nlmWatch = nullptr; }
 }
 
 // ------------------------------------------------------------
@@ -1118,12 +1210,25 @@ static void ApplyWallpapers(const std::wstring& reason, bool refreshNet, bool fo
 
     bool useFb = g_cfg.forceFallback;
     std::wstring fbReason = useFb ? L"Manual override" : L"";
+    bool netTransient = false;
     if (!useFb && g_cfg.autoFallback) {
         if (refreshNet || g_lastNetSummary == L"unknown") {
-            CheckNetworkTrust(g_lastNetFallback, fbReason, g_lastNetSummary);
+            CheckNetworkTrust(g_lastNetFallback, fbReason, g_lastNetSummary, &netTransient);
+            if (netTransient && g_hwnd) {
+                if (g_netSettleAttempts < 15) {
+                    ++g_netSettleAttempts;
+                    SetTimer(g_hwnd, TIMER_NET_SETTLE, 1500, nullptr);
+                }
+            } else {
+                g_netSettleAttempts = 0;
+                if (g_hwnd) KillTimer(g_hwnd, TIMER_NET_SETTLE);
+            }
         }
         useFb = g_lastNetFallback;
         if (useFb && fbReason.empty()) fbReason = L"Untrusted network";
+    } else if (g_hwnd) {
+        g_netSettleAttempts = 0;
+        KillTimer(g_hwnd, TIMER_NET_SETTLE);
     }
 
     auto mons = GetMonitors();
@@ -1675,7 +1780,8 @@ static void RegisterTrayIcon() {
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == g_wmTaskbarCreated && g_wmTaskbarCreated != 0) {
-        if (g_trayActive) Shell_NotifyIconW(NIM_ADD, &g_nid);
+        if (g_cfg.showTrayIcon) g_trayActive = (Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE);
+        g_netSettleAttempts = 0;
         QueueUpdate(L"Explorer restarted", true, true, false);
         return 0;
     }
@@ -1690,6 +1796,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CONFIG_CHANGED:
         QueueUpdate(L"Config file changed", true, false, true);
         return 0;
+    case WM_NETWORK_CHANGED:
+        QueueUpdate(L"Network changed", true, false, false);
+        return 0;
     case WM_DISPLAYCHANGE:
         g_settleAttempts = 0;
         QueueUpdate(L"Display changed", false, false, false);
@@ -1701,7 +1810,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_POWERBROADCAST:
-        if (wp == PBT_APMRESUMEAUTOMATIC) QueueUpdate(L"System resumed from sleep", true, false, false);
+        if (wp == PBT_APMRESUMEAUTOMATIC) {
+            g_netSettleAttempts = 0;
+            QueueUpdate(L"System resumed from sleep", true, false, false);
+        }
         return 0;
     case WM_TIMER:
         if (wp == TIMER_DEBOUNCE) {
@@ -1719,10 +1831,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == TIMER_TRIM) {
             KillTimer(hwnd, TIMER_TRIM);
             TrimMemory();
+        } else if (wp == TIMER_NET_SETTLE) {
+            KillTimer(hwnd, TIMER_NET_SETTLE);
+            ApplyWallpapers(L"Network settle check", true, false);
         }
         return 0;
     case WM_DESTROY:
         g_closing = true;
+        StopNetworkWatch();
         CloseIdentifyOverlays();
         StopVideoDaemon();
         if (g_cfgWatchStop) SetEvent(g_cfgWatchStop);
@@ -1800,6 +1916,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR cmdLine, int) {
     g_notifyDisp = RegisterDeviceNotificationW(g_hwnd, &dbi, DEVICE_NOTIFY_WINDOW_HANDLE);
 
     RegisterTrayIcon();
+    StartNetworkWatch();
     g_cfgWatchStop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_cfgWatchThread = std::thread(ConfigWatchThread);
 
