@@ -482,7 +482,7 @@ static LRESULT CALLBACK FocusEditProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
             }
             if (!found) {
                 // Child edit inside editable ComboBox -> only repaint the combo itself
-                InvalidateRect(par, nullptr, FALSE);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
         }
         return r;
@@ -622,19 +622,13 @@ static void DrawDarkButton(State* s, const DRAWITEMSTRUCT* dis, HFONT font, bool
 
     if (isTab) {
         if (activeTab) {
-            RECT trc{ rc.left, rc.top, rc.right, rc.bottom + 2 };
-            FillRoundRect(hdc, trc, 8, CLR_BG_PANEL, CLR_BORDER, 1);
-            // Cover bottom border line so active tab flows cleanly into panel
-            HBRUSH pbr = CreateSolidBrush(CLR_BG_PANEL);
-            RECT bot{ rc.left + 1, rc.bottom - 3, rc.right - 1, rc.bottom };
-            FillRect(hdc, &bot, pbr);
-            DeleteObject(pbr);
-            // Crisp accent top bar
-            RECT bar{ rc.left + 14, rc.top + 1, rc.right - 14, rc.top + 3 };
+            FillRoundRect(hdc, rc, 8, CLR_BG_PANEL, CLR_BORDER_HI, 1);
+            // Crisp accent indicator cleanly inside the active pill
+            RECT bar{ rc.left + 16, rc.bottom - 4, rc.right - 16, rc.bottom - 2 };
             FillRoundRect(hdc, bar, 2, CLR_ACCENT, CLR_ACCENT, 0);
         } else if (hovered) {
-            RECT trc{ rc.left + 2, rc.top + 2, rc.right - 2, rc.bottom - 2 };
-            FillRoundRect(hdc, trc, 6, RGB(26, 29, 39), RGB(26, 29, 39), 0);
+            RECT trc{ rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1 };
+            FillRoundRect(hdc, trc, 8, RGB(26, 29, 39), CLR_BORDER, 1);
         }
     } else if (primary) {
         COLORREF fill = pressed ? CLR_ACCENT_DN : (hovered ? CLR_ACCENT_HI : CLR_ACCENT);
@@ -679,12 +673,19 @@ static std::wstring LvGetText(HWND lv, int row, int col) {
 }
 
 static void SelectTab(State* s, int tab) {
+    if (tab == s->activeTab) return;
+    // Hide inactive panels first so two opaque panels never briefly overlap/clip
+    for (int i = 0; i < 4; ++i) {
+        if (i != tab) ShowWindow(s->tabPanels[i], SW_HIDE);
+    }
     s->activeTab = tab;
-    for (int i = 0; i < 4; ++i) ShowWindow(s->tabPanels[i], i == tab ? SW_SHOW : SW_HIDE);
-    InvalidateRect(s->tab1Btn, nullptr, FALSE);
-    InvalidateRect(s->tab2Btn, nullptr, FALSE);
-    InvalidateRect(s->tab3Btn, nullptr, FALSE);
-    InvalidateRect(s->tab4Btn, nullptr, FALSE);
+    ShowWindow(s->tabPanels[tab], SW_SHOW);
+    RedrawWindow(s->tabPanels[tab], nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    HWND tabs[4] = { s->tab1Btn, s->tab2Btn, s->tab3Btn, s->tab4Btn };
+    for (int i = 0; i < 4; ++i) {
+        InvalidateRect(tabs[i], nullptr, FALSE);
+        UpdateWindow(tabs[i]);
+    }
 }
 
 static bool IsNetworkTrusted(State* s, const std::wstring& name) {
@@ -1504,11 +1505,11 @@ void ShowNativeSettingsDialog(
     s->baseStatus = initial.statusText.empty() ? L"Configure per-monitor wallpapers, presets, profiles, and fallback." : initial.statusText;
     MkLabel(s->hwnd, hInst, s->baseStatus.c_str(), 24, 44, 620, 20, s->fSub, ID_LBL_STATUS);
 
-    // 4-Tab strip (no mnemonic underscores via DT_NOPREFIX!)
-    s->tab1Btn = MkBtn(s->hwnd, hInst, ID_TAB1, L"Displays", 22, 74, 114, 36, s->fBold);
-    s->tab2Btn = MkBtn(s->hwnd, hInst, ID_TAB2, L"Presets & Resolutions", 142, 74, 174, 36, s->fMain);
-    s->tab3Btn = MkBtn(s->hwnd, hInst, ID_TAB3, L"Fallback & General", 322, 74, 156, 36, s->fMain);
-    s->tab4Btn = MkBtn(s->hwnd, hInst, ID_TAB4, L"Network", 484, 74, 108, 36, s->fMain);
+    // 4-Tab pill strip with clean 6px gap above panel (zero overlap or clipping!)
+    s->tab1Btn = MkBtn(s->hwnd, hInst, ID_TAB1, L"Displays", 22, 70, 106, 32, s->fBold);
+    s->tab2Btn = MkBtn(s->hwnd, hInst, ID_TAB2, L"Presets & Resolutions", 134, 70, 174, 32, s->fMain);
+    s->tab3Btn = MkBtn(s->hwnd, hInst, ID_TAB3, L"Fallback & General", 314, 70, 154, 32, s->fMain);
+    s->tab4Btn = MkBtn(s->hwnd, hInst, ID_TAB4, L"Network", 474, 70, 102, 32, s->fMain);
 
     for (int i = 0; i < 4; ++i) {
         s->tabPanels[i] = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | WS_CLIPCHILDREN | (i == 0 ? WS_VISIBLE : 0),
