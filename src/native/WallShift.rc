@@ -1,8 +1,8 @@
 1 ICON "../../assets/WallShift.ico"
 
 1 VERSIONINFO
-FILEVERSION 2,4,4,0
-PRODUCTVERSION 2,4,4,0
+FILEVERSION 2,4,5,0
+PRODUCTVERSION 2,4,5,0
 FILEOS 0x00040004L
 FILETYPE 0x00000001L
 BEGIN
@@ -12,12 +12,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "WallShift\0"
             VALUE "FileDescription", "WallShift - Per-Monitor Wallpaper Engine\0"
-            VALUE "FileVersion", "2.4.4.0\0"
+            VALUE "FileVersion", "2.4.5.0\0"
             VALUE "InternalName", "WallShift\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 Maskuh. All Rights Reserved.\0"
             VALUE "OriginalFilename", "WallShift.exe\0"
             VALUE "ProductName", "WallShift\0"
-            VALUE "ProductVersion", "2.4.4.0\0"
+            VALUE "ProductVersion", "2.4.5.0\0"
         END
     END
     BLOCK "VarFileInfo"

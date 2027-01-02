@@ -1646,7 +1646,8 @@ void ShowNativeSettingsDialog(
     s->panelDividers[2].push_back(312);
 
     // Hotkeys & Debounce row
-    s->chkHotkeys = MkCheck(p3, hInst, ID_CHK_HOTKEYS, L"Global hotkeys", initial.enableHotkeys, 20, 326, 396, 26, s->fMain);
+    s->chkHotkeys = MkCheck(p3, hInst, ID_CHK_HOTKEYS, L"Global hotkeys", initial.enableHotkeys, 20, 319, 200, 22, s->fMain);
+    MkLabel(p3, hInst, L"Ctrl+Alt+F  Fallback  \u00B7  Ctrl+Alt+H  Icons  \u00B7  Ctrl+Alt+I  Identify", 44, 343, 396, 18, s->fSub, ID_LBL_MUTED);
     MkLabel(p3, hInst, L"Debounce (ms):", 452, 330, 96, 20, s->fMain);
     s->edDebounce = MkEdit(s, 2, p3, hInst, ID_DEBOUNCE, std::to_wstring(initial.debounceMs), 554, 324, 66, 30, s->fMain, true);
 
